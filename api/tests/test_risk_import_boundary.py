@@ -25,7 +25,7 @@ def test_risk_modules_only_depend_on_core() -> None:
                     continue
                 if imported == CORE_PACKAGE or imported.startswith(CORE_PACKAGE + "."):
                     continue
-                if not imported.startswith("aoi."):
+                if imported != "aoi" and not imported.startswith("aoi."):
                     continue
                 violations.append(f"{module} -> {imported}")
     assert not violations, "risk modules must depend only on aoi.core: " + ", ".join(violations)
