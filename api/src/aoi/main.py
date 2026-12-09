@@ -110,6 +110,18 @@ def run_state(run_id: str) -> RunStateResponse:
         run_id=state.run_id,
         scenario_name=state.scenario_name,
         clock_start_utc=state.clock_start_utc,
-        flights=[FlightView(**f.__dict__) for f in state.flights],
+        flights=[
+            FlightView(
+                flight_id=f.flight_id,
+                iata_flight_number=f.iata_flight_number,
+                origin=f.origin,
+                destination=f.destination,
+                scheduled_departure=f.scheduled_departure,
+                scheduled_arrival=f.scheduled_arrival,
+                tail=f.tail,
+                aircraft_type=f.aircraft_type,
+            )
+            for f in state.flights
+        ],
         alerts=[],
     )
