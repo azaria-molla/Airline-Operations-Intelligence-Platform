@@ -104,10 +104,15 @@ def test_invalid_scenario_name_is_rejected(engine: Engine, scenarios_dir: Path) 
 
 
 def test_invalid_yaml_returns_400_with_legible_body(
-    engine: Engine, scenarios_dir: Path, tmp_path: Path
+    engine: Engine, tmp_path: Path
 ) -> None:
-    broken = scenarios_dir / "99-broken.yaml"
-    broken.write_text("name: broken\nflights: []\n")
+    # Write the fixture into an isolated directory so a crashed run or a
+    # parallel test cannot leave a stray file in the repo's scenarios/.
+    iso_dir = tmp_path / "scenarios"
+    iso_dir.mkdir()
+    (iso_dir / "99-broken.yaml").write_text("name: broken\nflights: []\n")
+    original = settings.scenarios_dir
+    settings.scenarios_dir = iso_dir
     try:
         client = TestClient(app)
         res = client.post("/scenarios/load", json={"scenario_name": "99-broken"})
@@ -119,7 +124,7 @@ def test_invalid_yaml_returns_400_with_legible_body(
         assert "clock" in detail
         assert "Field required" in detail or "flights" in detail
     finally:
-        broken.unlink(missing_ok=True)
+        settings.scenarios_dir = original
 
 
 def test_unknown_run_state_returns_404(engine: Engine, scenarios_dir: Path) -> None:

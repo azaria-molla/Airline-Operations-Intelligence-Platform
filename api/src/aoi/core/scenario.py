@@ -9,18 +9,45 @@ validate when later tickets wire up events, bags and expected alerts.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 IataAirport = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
 AircraftType = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{3,5}$")]
 FlightNumber = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{2,3}[0-9]{1,4}$")]
+# Parent spec: flight_id = f"{iata_flight_number}:{scheduled_departure_date_utc}".
+# Length cap matches the flights.flight_id Postgres column (String(40)).
+FlightId = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Z0-9]{2,3}[0-9]{1,4}:\d{4}-\d{2}-\d{2}$", max_length=40),
+]
 EventId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_\-]+:[A-Za-z0-9_\-:]+$")]
-ScenarioName = Annotated[str, StringConstraints(pattern=r"^[0-9]{2}[a-z]?-[a-z0-9\-]+$")]
+# Length cap matches the runs.scenario_name Postgres column (String(80)).
+ScenarioName = Annotated[
+    str, StringConstraints(pattern=r"^[0-9]{2}[a-z]?-[a-z0-9\-]+$", max_length=80)
+]
 MinutesPositive = Annotated[int, Field(gt=0, le=600)]
 MinutesSmallSigned = Annotated[int, Field(ge=-120, le=600)]
+# IANA time-zone name — permissive, just enough to reject obvious junk.
+IanaTimezone = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_]+(?:/[A-Za-z_\-]+){0,2}$")]
+
+
+def _to_utc(value: datetime) -> datetime:
+    # All internal times UTC (parent spec). Reject naive datetimes so an
+    # offset-naive value cannot be compared against an offset-aware one at
+    # validation time and crash with TypeError.
+    if value.tzinfo is None:
+        raise ValueError("datetime must include a UTC offset (e.g. '...Z' or '+00:00')")
+    return value.astimezone(UTC)
 
 
 class _Strict(BaseModel):
@@ -29,6 +56,11 @@ class _Strict(BaseModel):
 
 class Clock(_Strict):
     start_utc: datetime
+
+    @field_validator("start_utc")
+    @classmethod
+    def _normalize(cls, v: datetime) -> datetime:
+        return _to_utc(v)
 
 
 class MttDefaults(_Strict):
@@ -42,7 +74,7 @@ class MttOverride(_Strict):
 
 
 class Flight(_Strict):
-    flight_id: str
+    flight_id: FlightId
     iata_flight_number: FlightNumber
     origin: IataAirport
     destination: IataAirport
@@ -50,6 +82,11 @@ class Flight(_Strict):
     scheduled_arrival: datetime
     tail: Annotated[str, StringConstraints(pattern=r"^[A-Z0-9\-]{3,10}$")]
     aircraft_type: AircraftType
+
+    @field_validator("scheduled_departure", "scheduled_arrival")
+    @classmethod
+    def _normalize_times(cls, v: datetime) -> datetime:
+        return _to_utc(v)
 
     @model_validator(mode="after")
     def _arrival_after_departure(self) -> Flight:
@@ -80,6 +117,11 @@ class Event(_Strict):
     flight_id: str | None = None
     payload: dict[str, object] = Field(default_factory=dict)
 
+    @field_validator("event_time", "received_at")
+    @classmethod
+    def _normalize_times(cls, v: datetime) -> datetime:
+        return _to_utc(v)
+
 
 class Bag(_Strict):
     bag_id: str = Field(min_length=1, max_length=40)
@@ -105,6 +147,10 @@ class Scenario(_Strict):
     clock: Clock
     mtt_defaults: MttDefaults
     mtt_overrides: list[MttOverride] = Field(default_factory=list)
+    # Parent spec §Time handling: scenarios declare optional display timezones
+    # per airport. Accepting the key here keeps strict-mode validation from
+    # rejecting scenarios that supply it even though T02 does not consume it.
+    display_timezones: dict[IataAirport, IanaTimezone] = Field(default_factory=dict)
     flights: list[Flight] = Field(min_length=1)
     events: list[Event] = Field(default_factory=list)
     bags: list[Bag] = Field(default_factory=list)
@@ -118,19 +164,28 @@ class Scenario(_Strict):
         event_ids = [e.event_id for e in self.events]
         if len(set(event_ids)) != len(event_ids):
             raise ValueError("duplicate event_id in events")
-        known = set(flight_ids)
+        known_flights = set(flight_ids)
+        known_events = set(event_ids)
         for event in self.events:
-            if event.flight_id is not None and event.flight_id not in known:
+            if event.flight_id is not None and event.flight_id not in known_flights:
                 raise ValueError(
                     f"event {event.event_id} references unknown flight_id {event.flight_id}",
                 )
         for bag in self.bags:
             for side in (bag.inbound_flight_id, bag.outbound_flight_id):
-                if side not in known:
+                if side not in known_flights:
                     raise ValueError(f"bag {bag.bag_id} references unknown flight_id {side}")
         for exp in self.expected_alerts:
-            if exp.affected_flight_id not in known:
+            if exp.affected_flight_id not in known_flights:
                 raise ValueError(
                     f"expected_alert references unknown flight_id {exp.affected_flight_id}",
+                )
+            if (
+                exp.first_detected_after_event_id is not None
+                and exp.first_detected_after_event_id not in known_events
+            ):
+                raise ValueError(
+                    f"expected_alert references unknown event_id "
+                    f"{exp.first_detected_after_event_id}",
                 )
         return self

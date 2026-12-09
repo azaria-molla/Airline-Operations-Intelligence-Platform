@@ -124,3 +124,45 @@ def test_rejects_expected_alert_for_unknown_flight() -> None:
     )
     with pytest.raises(ValidationError, match="unknown flight_id"):
         Scenario.model_validate(doc)
+
+
+def test_rejects_expected_alert_for_unknown_event_reference() -> None:
+    doc = _minimal()
+    doc["expected_alerts"].append(
+        {
+            "affected_flight_id": "ET302:2026-12-15",
+            "risk_category": "medium",
+            "projected_delay_min": 20,
+            "first_detected_after_event_id": "00-flights-only:evt-999",
+        }
+    )
+    with pytest.raises(ValidationError, match="unknown event_id"):
+        Scenario.model_validate(doc)
+
+
+def test_rejects_naive_datetime() -> None:
+    doc = _minimal()
+    doc["flights"][0]["scheduled_departure"] = "2026-12-15T06:30:00"
+    with pytest.raises(ValidationError, match="UTC offset"):
+        Scenario.model_validate(doc)
+
+
+def test_normalizes_non_utc_offset_to_utc() -> None:
+    doc = _minimal()
+    doc["flights"][0]["scheduled_departure"] = "2026-12-15T09:30:00+03:00"
+    scenario = Scenario.model_validate(doc)
+    assert scenario.flights[0].scheduled_departure == datetime(2026, 12, 15, 6, 30, tzinfo=UTC)
+
+
+def test_rejects_malformed_flight_id() -> None:
+    doc = _minimal()
+    doc["flights"][0]["flight_id"] = "not a flight id"
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(doc)
+
+
+def test_accepts_display_timezones_metadata() -> None:
+    doc = _minimal()
+    doc["display_timezones"] = {"ADD": "Africa/Addis_Ababa", "NBO": "Africa/Nairobi"}
+    scenario = Scenario.model_validate(doc)
+    assert scenario.display_timezones["ADD"] == "Africa/Addis_Ababa"

@@ -1,28 +1,6 @@
-import { headers } from "next/headers";
-
-import type { FlightView, RunState } from "@/lib/api";
+import { UpstreamError, fetchRunState, type FlightView, type RunState } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
-
-async function fetchRunStateViaRouteHandler(
-  runId: string,
-): Promise<{ ok: true; state: RunState } | { ok: false; status: number; error: string }> {
-  // Per T02 spec, the Ops Board calls GET /runs/{id}/state via a server-side
-  // route handler, not direct to FastAPI — which also keeps API_BASE_URL out
-  // of this component and lets the handler log the proxy hop.
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
-  const proto = h.get("x-forwarded-proto") ?? "http";
-  const res = await fetch(
-    `${proto}://${host}/api/runs/${encodeURIComponent(runId)}/state`,
-    { cache: "no-store" },
-  );
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    return { ok: false, status: res.status, error: text || res.statusText };
-  }
-  return { ok: true, state: (await res.json()) as RunState };
-}
 
 type OpsPageProps = {
   searchParams: Promise<{ run_id?: string }>;
@@ -93,11 +71,16 @@ function AlertsPanel() {
 async function loadState(
   runId: string,
 ): Promise<{ ok: true; state: RunState } | { ok: false; error: string }> {
+  // Server-side render: call the same fetcher the /api/runs/[runId]/state
+  // route handler uses, in-process. Keeps the browser off FastAPI (spec rule)
+  // without an HTTP self-hop through an untrusted Host header.
   try {
-    const result = await fetchRunStateViaRouteHandler(runId);
-    if (result.ok) return result;
-    return { ok: false, error: `${result.status} ${result.error}` };
+    const state = await fetchRunState(runId);
+    return { ok: true, state };
   } catch (err) {
+    if (err instanceof UpstreamError) {
+      return { ok: false, error: `${err.status} ${err.message}` };
+    }
     return { ok: false, error: String(err) };
   }
 }

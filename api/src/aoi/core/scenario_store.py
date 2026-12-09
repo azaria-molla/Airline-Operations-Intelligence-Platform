@@ -31,7 +31,10 @@ def load_scenario(scenario_name: str, scenarios_dir: Path) -> Scenario:
         raise ScenarioNotFoundError(f"no scenario file at {path}")
     try:
         raw = yaml.safe_load(path.read_text())
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:
+        # PyYAML raises ValueError (not YAMLError) on things like an
+        # unquoted bogus date literal "2026-13-45" — catch it so the API
+        # still returns a legible 400 instead of a 500.
         raise ScenarioInvalidError(scenario_name, f"YAML parse error: {exc}") from exc
     if not isinstance(raw, dict):
         raise ScenarioInvalidError(scenario_name, "top-level YAML must be a mapping")
