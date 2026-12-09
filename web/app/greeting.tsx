@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 
+import type { Greeting as GreetingBody } from "@/lib/api";
+
 type State =
   | { status: "loading" }
   | { status: "ok"; message: string }
@@ -15,7 +17,7 @@ export function Greeting() {
     fetch("/api/greeting", { cache: "no-store", signal: controller.signal })
       .then(async (res) => {
         if (!res.ok) throw new Error(`/api/greeting ${res.status}`);
-        return (await res.json()) as { message: string };
+        return (await res.json()) as GreetingBody;
       })
       .then((body) => setState({ status: "ok", message: body.message }))
       .catch((err) => {

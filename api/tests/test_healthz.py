@@ -1,13 +1,20 @@
+from fastapi.testclient import TestClient
+
 from aoi import __version__
-from aoi.main import greeting, healthz
+from aoi.main import app
+
+client = TestClient(app)
 
 
 def test_healthz_returns_ok() -> None:
-    payload = healthz()
-    assert payload.status == "ok"
-    assert payload.version == __version__
+    res = client.get("/healthz")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["version"] == __version__
 
 
 def test_greeting_returns_message() -> None:
-    payload = greeting()
-    assert "Airline Operations Intelligence" in payload.message
+    res = client.get("/greeting")
+    assert res.status_code == 200
+    assert "Airline Operations Intelligence" in res.json()["message"]
