@@ -1,0 +1,37 @@
+name: "00-flights-only"
+clock:
+  start_utc: "2026-12-15T05:00:00Z"
+mtt_defaults:
+  minutes: 40
+mtt_overrides:
+  - airport: "ADD"
+    aircraft_type: "B788"
+    minutes: 50
+flights:
+  - flight_id: "ET302:2026-12-15"
+    iata_flight_number: "ET302"
+    origin: "ADD"
+    destination: "NBO"
+    scheduled_departure: "2026-12-15T06:30:00Z"
+    scheduled_arrival: "2026-12-15T08:35:00Z"
+    tail: "ET-AUP"
+    aircraft_type: "B788"
+  - flight_id: "ET308:2026-12-15"
+    iata_flight_number: "ET308"
+    origin: "NBO"
+    destination: "ADD"
+    scheduled_departure: "2026-12-15T09:40:00Z"
+    scheduled_arrival: "2026-12-15T11:40:00Z"
+    tail: "ET-AUP"
+    aircraft_type: "B788"
+  - flight_id: "ET500:2026-12-15"
+    iata_flight_number: "ET500"
+    origin: "ADD"
+    destination: "FRA"
+    scheduled_departure: "2026-12-15T23:30:00Z"
+    scheduled_arrival: "2026-12-16T06:15:00Z"
+    tail: "ET-AVN"
+    aircraft_type: "B77W"
+events: []
+bags: []
+expected_alerts: []

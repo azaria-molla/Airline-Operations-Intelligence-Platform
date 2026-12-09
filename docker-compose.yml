@@ -20,6 +20,9 @@ services:
     environment:
       AOI_DATABASE_URL: postgresql+psycopg://aoi:aoi@db:5432/aoi
       AOI_RUN_ID: compose
+      AOI_SCENARIOS_DIR: /app/scenarios
+    volumes:
+      - ./scenarios:/app/scenarios:ro
     depends_on:
       db:
         condition: service_healthy
