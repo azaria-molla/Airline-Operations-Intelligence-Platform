@@ -10,7 +10,7 @@ api-check:
 		&& pytest -q
 
 web-check:
-	cd web && pnpm install --prefer-offline --no-frozen-lockfile \
+	cd web && pnpm install --prefer-offline --frozen-lockfile \
 		&& pnpm typecheck \
 		&& pnpm lint \
 		&& pnpm test
