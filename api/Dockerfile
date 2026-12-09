@@ -11,11 +11,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml ./
-RUN pip install --upgrade pip && pip install .
-
 COPY src ./src
 COPY alembic ./alembic
 COPY alembic.ini ./
+
+RUN pip install --upgrade pip && pip install .
 
 EXPOSE 8000
 

@@ -1,30 +1,44 @@
 """Prove the flight-risk module runs with baggage_risk absent from sys.modules.
 
 Static enforcement lives in import-linter; this is the runtime counterpart that
-ADR 0002 calls for.
+ADR 0002 calls for. Runs in a fresh subprocess so no cached module or attribute
+from the parent interpreter can satisfy the baggage import.
 """
 
-import builtins
+import subprocess
 import sys
+import textwrap
 
 
 def test_flight_risk_imports_without_baggage_risk() -> None:
-    blocked = "aoi.baggage_risk"
+    script = textwrap.dedent(
+        """
+        import builtins, sys
 
-    for mod in [m for m in list(sys.modules) if m.startswith("aoi.")]:
-        del sys.modules[mod]
+        blocked = "aoi.baggage_risk"
+        real_import = builtins.__import__
 
-    real_import = builtins.__import__
+        def guard(name, globals=None, locals=None, fromlist=(), level=0):
+            resolved = name
+            if level == 0 and (name == blocked or name.startswith(blocked + ".")):
+                raise AssertionError(f"flight_risk reached {name}")
+            module = real_import(name, globals, locals, fromlist, level)
+            if fromlist:
+                for item in fromlist:
+                    full = f"{module.__name__}.{item}"
+                    if full == blocked or full.startswith(blocked + "."):
+                        raise AssertionError(f"flight_risk reached {full}")
+            return module
 
-    def guard(name: str, *args: object, **kwargs: object) -> object:
-        if name == blocked or name.startswith(blocked + "."):
-            raise AssertionError(f"flight_risk reached {name}")
-        return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
-
-    builtins.__import__ = guard  # type: ignore[assignment]
-    try:
+        builtins.__import__ = guard
         import aoi.flight_risk  # noqa: F401
-    finally:
-        builtins.__import__ = real_import
-
-    assert blocked not in sys.modules
+        assert blocked not in sys.modules, blocked
+        """
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout

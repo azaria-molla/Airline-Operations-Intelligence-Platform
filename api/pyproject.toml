@@ -58,22 +58,17 @@ asyncio_mode = "auto"
 root_package = "aoi"
 
 [[tool.importlinter.contracts]]
-name = "flight_risk must not import baggage_risk"
-type = "forbidden"
-source_modules = ["aoi.flight_risk"]
-forbidden_modules = ["aoi.baggage_risk"]
-
-[[tool.importlinter.contracts]]
-name = "baggage_risk must not import flight_risk"
-type = "forbidden"
-source_modules = ["aoi.baggage_risk"]
-forbidden_modules = ["aoi.flight_risk"]
-
-[[tool.importlinter.contracts]]
 name = "risk modules may only depend on core"
-type = "layers"
-containers = ["aoi"]
-layers = [
-    "flight_risk | baggage_risk",
-    "core",
+type = "forbidden"
+source_modules = ["aoi.flight_risk", "aoi.baggage_risk"]
+forbidden_modules = [
+    "aoi.flight_risk",
+    "aoi.baggage_risk",
+    "aoi.main",
+    "aoi.db",
+    "aoi.log",
+    "aoi.config",
 ]
+# The source-vs-forbidden overlap is intentional: it forbids flight_risk ⇄
+# baggage_risk while listing every non-core internal module exhaustively, so a
+# new risk-module dependency on anything outside aoi.core fails CI.
