@@ -10,11 +10,25 @@ docker compose up --build
 
 Then:
 
-- Web: <http://localhost:3000>
-- API: <http://localhost:8000/healthz>, <http://localhost:8000/greeting>
+- Web: <http://localhost:3000> (home), <http://localhost:3000/ops?run_id=…> (Ops Board)
+- API: <http://localhost:8000/healthz>, <http://localhost:8000/greeting>, OpenAPI at `/docs`
 - DB:  Postgres 16 on `localhost:5432` (user `aoi` / password `aoi` / database `aoi`)
 
 The Next.js home page fetches `/greeting` from FastAPI server-side and renders the value.
+
+### Load a scenario and view it
+
+```bash
+curl -sS -X POST http://localhost:8000/scenarios/load \
+  -H 'content-type: application/json' \
+  -d '{"scenario_name":"00-flights-only"}'
+# → {"run_id":"…","loaded_flights":3,"loaded_events":0}
+
+open "http://localhost:3000/ops?run_id=<run_id from above>"
+```
+
+Scenario YAML fixtures live in `scenarios/` at the repo root and are
+mounted read-only into the API container by `docker-compose`.
 
 ## Local development
 
