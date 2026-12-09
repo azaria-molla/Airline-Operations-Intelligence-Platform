@@ -1,5 +1,5 @@
 from aoi import __version__
-from aoi.main import healthz, greeting
+from aoi.main import greeting, healthz
 
 
 def test_healthz_returns_ok() -> None:

@@ -74,5 +74,8 @@ forbidden_modules = ["aoi.flight_risk"]
 [[tool.importlinter.contracts]]
 name = "risk modules may only depend on core"
 type = "layers"
-layers = ["aoi.flight_risk | aoi.baggage_risk", "aoi.core"]
 containers = ["aoi"]
+layers = [
+    "flight_risk | baggage_risk",
+    "core",
+]
