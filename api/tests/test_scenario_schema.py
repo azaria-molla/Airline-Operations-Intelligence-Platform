@@ -185,7 +185,7 @@ def test_rejects_event_id_outside_scenario_prefix() -> None:
     doc = _minimal()
     doc["events"].append(
         {
-            "event_id": "mismatch:bogus",
+            "event_id": "mismatch:evt-001",
             "kind": "EstimatedArrivalRevised",
             "event_time": "2026-12-15T05:30:00Z",
             "received_at": "2026-12-15T05:30:10Z",
@@ -209,6 +209,21 @@ def test_rejects_event_id_with_wrong_sequence_shape() -> None:
     )
     with pytest.raises(ValidationError, match="evt-NNN"):
         Scenario.model_validate(doc)
+
+
+def test_accepts_event_id_with_four_digit_sequence() -> None:
+    # :03d pads to a minimum of three digits; a 1000+ sequence is still valid.
+    doc = _minimal()
+    doc["events"].append(
+        {
+            "event_id": "00-flights-only:evt-1000",
+            "kind": "EstimatedArrivalRevised",
+            "event_time": "2026-12-15T05:30:00Z",
+            "received_at": "2026-12-15T05:30:10Z",
+            "source": "test",
+        }
+    )
+    Scenario.model_validate(doc)
 
 
 def test_rejects_overflow_on_utc_conversion() -> None:

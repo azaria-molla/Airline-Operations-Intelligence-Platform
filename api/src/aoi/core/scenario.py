@@ -108,7 +108,7 @@ class Flight(_Strict):
         return _to_utc(v)
 
     @model_validator(mode="after")
-    def _arrival_after_departure(self) -> Flight:
+    def _validate_flight_invariants(self) -> Flight:
         if self.scheduled_arrival <= self.scheduled_departure:
             raise ValueError(
                 f"flight {self.flight_id}: scheduled_arrival must be after scheduled_departure",
@@ -187,13 +187,14 @@ class Scenario(_Strict):
         flight_ids = [f.flight_id for f in self.flights]
         if len(set(flight_ids)) != len(flight_ids):
             raise ValueError("duplicate flight_id in flights")
-        # Parent spec: scenario-authored events use "{scenario_name}:evt-NNN".
-        event_id_re = re.compile(rf"^{re.escape(self.name)}:evt-\d{{3}}$")
+        # Parent spec: scenario-authored events use "{scenario_name}:evt-{seq:03d}".
+        # :03d pads to a minimum of three digits, so sequences >= 1000 are valid.
+        event_id_re = re.compile(rf"^{re.escape(self.name)}:evt-\d{{3,}}$")
         for event in self.events:
             if not event_id_re.match(event.event_id):
                 raise ValueError(
                     f"event_id {event.event_id!r} does not match "
-                    f"'{self.name}:evt-NNN' (three-digit sequence)",
+                    f"'{self.name}:evt-NNN' (at least three-digit sequence)",
                 )
         event_ids = [e.event_id for e in self.events]
         if len(set(event_ids)) != len(event_ids):

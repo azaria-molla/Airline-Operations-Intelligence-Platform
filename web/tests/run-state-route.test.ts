@@ -15,10 +15,13 @@ describe("/api/runs/[runId]/state route", () => {
     fetchMock.mockReset();
   });
 
-  it("exports only a GET handler", () => {
+  it("exports a GET handler and no mutating-verb handlers", () => {
+    // Next auto-handles HEAD and OPTIONS when only GET is exported, so we
+    // only assert that mutating verbs are not exported (they fall through
+    // to Next's 405 at the HTTP layer).
     expect(typeof route.GET).toBe("function");
     const exported = route as Record<string, unknown>;
-    for (const verb of ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]) {
+    for (const verb of ["POST", "PUT", "PATCH", "DELETE"]) {
       expect(exported[verb]).toBeUndefined();
     }
   });
