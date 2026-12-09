@@ -7,7 +7,7 @@ rely on later tickets to enforce.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -151,7 +151,12 @@ def test_normalizes_non_utc_offset_to_utc() -> None:
     doc = _minimal()
     doc["flights"][0]["scheduled_departure"] = "2026-12-15T09:30:00+03:00"
     scenario = Scenario.model_validate(doc)
-    assert scenario.flights[0].scheduled_departure == datetime(2026, 12, 15, 6, 30, tzinfo=UTC)
+    dep = scenario.flights[0].scheduled_departure
+    assert dep == datetime(2026, 12, 15, 6, 30, tzinfo=UTC)
+    # Instant equality alone passes even if +03:00 survived. Assert the
+    # tzinfo was normalized to zero UTC offset.
+    assert dep.tzinfo is not None
+    assert dep.utcoffset() == timedelta(0)
 
 
 def test_rejects_malformed_flight_id() -> None:
@@ -159,6 +164,73 @@ def test_rejects_malformed_flight_id() -> None:
     doc["flights"][0]["flight_id"] = "not a flight id"
     with pytest.raises(ValidationError):
         Scenario.model_validate(doc)
+
+
+def test_rejects_flight_id_mismatched_against_identity() -> None:
+    # Regex-well-formed but does not match iata_flight_number + UTC date.
+    doc = _minimal()
+    doc["flights"][0]["flight_id"] = "ZZ999:2026-12-15"
+    with pytest.raises(ValidationError, match="derived identity"):
+        Scenario.model_validate(doc)
+
+
+def test_rejects_flight_id_with_impossible_date_component() -> None:
+    doc = _minimal()
+    doc["flights"][0]["flight_id"] = "ET302:2026-13-45"
+    with pytest.raises(ValidationError, match="derived identity"):
+        Scenario.model_validate(doc)
+
+
+def test_rejects_event_id_outside_scenario_prefix() -> None:
+    doc = _minimal()
+    doc["events"].append(
+        {
+            "event_id": "mismatch:bogus",
+            "kind": "EstimatedArrivalRevised",
+            "event_time": "2026-12-15T05:30:00Z",
+            "received_at": "2026-12-15T05:30:10Z",
+            "source": "test",
+        }
+    )
+    with pytest.raises(ValidationError, match="evt-NNN"):
+        Scenario.model_validate(doc)
+
+
+def test_rejects_event_id_with_wrong_sequence_shape() -> None:
+    doc = _minimal()
+    doc["events"].append(
+        {
+            "event_id": "00-flights-only:evt-1",
+            "kind": "EstimatedArrivalRevised",
+            "event_time": "2026-12-15T05:30:00Z",
+            "received_at": "2026-12-15T05:30:10Z",
+            "source": "test",
+        }
+    )
+    with pytest.raises(ValidationError, match="evt-NNN"):
+        Scenario.model_validate(doc)
+
+
+def test_rejects_overflow_on_utc_conversion() -> None:
+    doc = _minimal()
+    # min-year with a positive offset underflows during astimezone(UTC).
+    doc["clock"]["start_utc"] = "0001-01-01T00:00:00+01:00"
+    with pytest.raises(ValidationError, match="out of range"):
+        Scenario.model_validate(doc)
+
+
+def test_rejects_non_iana_display_timezone() -> None:
+    doc = _minimal()
+    doc["display_timezones"] = {"ADD": "Bogus/Zone"}
+    with pytest.raises(ValidationError, match="IANA"):
+        Scenario.model_validate(doc)
+
+
+def test_accepts_etc_iana_display_timezone() -> None:
+    doc = _minimal()
+    doc["display_timezones"] = {"ADD": "Etc/GMT+5"}
+    scenario = Scenario.model_validate(doc)
+    assert scenario.display_timezones["ADD"] == "Etc/GMT+5"
 
 
 def test_accepts_display_timezones_metadata() -> None:

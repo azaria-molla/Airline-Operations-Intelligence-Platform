@@ -103,9 +103,7 @@ def test_invalid_scenario_name_is_rejected(engine: Engine, scenarios_dir: Path) 
     assert res.status_code == 400
 
 
-def test_invalid_yaml_returns_400_with_legible_body(
-    engine: Engine, tmp_path: Path
-) -> None:
+def test_invalid_yaml_returns_400_with_legible_body(engine: Engine, tmp_path: Path) -> None:
     # Write the fixture into an isolated directory so a crashed run or a
     # parallel test cannot leave a stray file in the repo's scenarios/.
     iso_dir = tmp_path / "scenarios"

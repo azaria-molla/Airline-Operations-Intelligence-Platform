@@ -1,4 +1,5 @@
-import { UpstreamError, fetchRunState, type FlightView, type RunState } from "@/lib/api";
+import { GET as runStateHandler } from "@/app/api/runs/[runId]/state/route";
+import type { FlightView, RunState } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -71,18 +72,20 @@ function AlertsPanel() {
 async function loadState(
   runId: string,
 ): Promise<{ ok: true; state: RunState } | { ok: false; error: string }> {
-  // Server-side render: call the same fetcher the /api/runs/[runId]/state
-  // route handler uses, in-process. Keeps the browser off FastAPI (spec rule)
-  // without an HTTP self-hop through an untrusted Host header.
-  try {
-    const state = await fetchRunState(runId);
+  // Spec rule: Ops Board fetches run state via the server-side route handler,
+  // not FastAPI directly. Invoke the route's GET in-process so the page
+  // routes through the same handler the browser would hit — no HTTP self-hop
+  // (and so no trusted-Host-header problem).
+  const url = `http://internal/api/runs/${encodeURIComponent(runId)}/state`;
+  const res = await runStateHandler(new Request(url), {
+    params: Promise.resolve({ runId }),
+  });
+  if (res.ok) {
+    const state = (await res.json()) as RunState;
     return { ok: true, state };
-  } catch (err) {
-    if (err instanceof UpstreamError) {
-      return { ok: false, error: `${err.status} ${err.message}` };
-    }
-    return { ok: false, error: String(err) };
   }
+  const text = await res.text();
+  return { ok: false, error: `${res.status} ${text}` };
 }
 
 export default async function OpsBoardPage({ searchParams }: OpsPageProps) {

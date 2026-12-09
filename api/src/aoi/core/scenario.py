@@ -9,10 +9,13 @@ validate when later tickets wire up events, bags and expected alerts.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -37,17 +40,33 @@ ScenarioName = Annotated[
 ]
 MinutesPositive = Annotated[int, Field(gt=0, le=600)]
 MinutesSmallSigned = Annotated[int, Field(ge=-120, le=600)]
-# IANA time-zone name — permissive, just enough to reject obvious junk.
-IanaTimezone = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_]+(?:/[A-Za-z_\-]+){0,2}$")]
+
+
+def _validate_iana_tz(value: str) -> str:
+    # Validate by lookup: the tzdata set of real zones, not a regex guess.
+    # Covers "Etc/GMT+5" (real) and rejects "Bogus/Zone" (not a zone).
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"not an IANA time zone: {value!r}") from exc
+    return value
+
+
+IanaTimezone = Annotated[str, AfterValidator(_validate_iana_tz)]
 
 
 def _to_utc(value: datetime) -> datetime:
     # All internal times UTC (parent spec). Reject naive datetimes so an
     # offset-naive value cannot be compared against an offset-aware one at
-    # validation time and crash with TypeError.
+    # validation time and crash with TypeError. Guard astimezone against
+    # OverflowError so a far-boundary offset-aware value such as
+    # "0001-01-01T00:00:00+01:00" surfaces as a legible 400, not a 500.
     if value.tzinfo is None:
         raise ValueError("datetime must include a UTC offset (e.g. '...Z' or '+00:00')")
-    return value.astimezone(UTC)
+    try:
+        return value.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError(f"datetime out of range after UTC conversion: {exc}") from exc
 
 
 class _Strict(BaseModel):
@@ -96,6 +115,13 @@ class Flight(_Strict):
             )
         if self.origin == self.destination:
             raise ValueError(f"flight {self.flight_id}: origin must differ from destination")
+        # Parent spec: flight_id is derived, not free-form. Reject a row whose
+        # authored id does not match "{iata_flight_number}:{UTC departure date}".
+        expected = f"{self.iata_flight_number}:{self.scheduled_departure.date().isoformat()}"
+        if self.flight_id != expected:
+            raise ValueError(
+                f"flight_id {self.flight_id!r} does not match derived identity {expected!r}",
+            )
         return self
 
 
@@ -161,6 +187,14 @@ class Scenario(_Strict):
         flight_ids = [f.flight_id for f in self.flights]
         if len(set(flight_ids)) != len(flight_ids):
             raise ValueError("duplicate flight_id in flights")
+        # Parent spec: scenario-authored events use "{scenario_name}:evt-NNN".
+        event_id_re = re.compile(rf"^{re.escape(self.name)}:evt-\d{{3}}$")
+        for event in self.events:
+            if not event_id_re.match(event.event_id):
+                raise ValueError(
+                    f"event_id {event.event_id!r} does not match "
+                    f"'{self.name}:evt-NNN' (three-digit sequence)",
+                )
         event_ids = [e.event_id for e in self.events]
         if len(set(event_ids)) != len(event_ids):
             raise ValueError("duplicate event_id in events")
