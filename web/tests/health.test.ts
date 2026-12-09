@@ -5,9 +5,10 @@ import * as route from "../app/healthz/route";
 describe("healthz route", () => {
   it("exposes only GET", () => {
     expect(typeof route.GET).toBe("function");
-    expect((route as Record<string, unknown>).POST).toBeUndefined();
-    expect((route as Record<string, unknown>).PUT).toBeUndefined();
-    expect((route as Record<string, unknown>).DELETE).toBeUndefined();
+    const exported = route as Record<string, unknown>;
+    for (const verb of ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]) {
+      expect(exported[verb]).toBeUndefined();
+    }
   });
 
   it("GET responds 200 with ok JSON", async () => {

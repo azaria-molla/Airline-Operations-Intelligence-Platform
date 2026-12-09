@@ -32,6 +32,8 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v5
+      # Playwright browser cache is deferred until the E2E ticket introduces
+      # Playwright (tracked on issue #2). Add a browsers cache step here then.
       - uses: pnpm/action-setup@v4
         with:
           version: 9
