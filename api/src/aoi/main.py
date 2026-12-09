@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from aoi import __version__
 from aoi.db import ping
-from aoi.logging import configure_logging, get_logger
+from aoi.log import configure_logging, get_logger
 
 
 class Health(BaseModel):

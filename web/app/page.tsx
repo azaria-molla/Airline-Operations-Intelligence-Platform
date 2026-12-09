@@ -1,4 +1,4 @@
-import { fetchGreetingViaRouteHandler } from "@/lib/api";
+import { fetchGreeting } from "@/lib/api";
 import { logger } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export default async function Home() {
   let message: string;
   try {
-    const greeting = await fetchGreetingViaRouteHandler();
+    const greeting = await fetchGreeting();
     message = greeting.message;
     logger.info({ event: "home_rendered" }, "home page rendered");
   } catch (err) {
