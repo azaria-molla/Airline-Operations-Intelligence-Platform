@@ -1,0 +1,78 @@
+[project]
+name = "aoi"
+version = "0.1.0"
+description = "Airline Operations Intelligence — API"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "alembic>=1.13",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "structlog>=24.4",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.7",
+    "mypy>=1.13",
+    "import-linter>=2.1",
+    "types-requests",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+packages = ["aoi"]
+mypy_path = "src"
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["alembic.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+
+[tool.importlinter]
+root_package = "aoi"
+
+[[tool.importlinter.contracts]]
+name = "flight_risk must not import baggage_risk"
+type = "forbidden"
+source_modules = ["aoi.flight_risk"]
+forbidden_modules = ["aoi.baggage_risk"]
+
+[[tool.importlinter.contracts]]
+name = "baggage_risk must not import flight_risk"
+type = "forbidden"
+source_modules = ["aoi.baggage_risk"]
+forbidden_modules = ["aoi.flight_risk"]
+
+[[tool.importlinter.contracts]]
+name = "risk modules may only depend on core"
+type = "layers"
+layers = ["aoi.flight_risk | aoi.baggage_risk", "aoi.core"]
+containers = ["aoi"]

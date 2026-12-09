@@ -1,0 +1,47 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: aoi
+      POSTGRES_PASSWORD: aoi
+      POSTGRES_DB: aoi
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aoi -d aoi"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+  api:
+    build: ./api
+    environment:
+      AOI_DATABASE_URL: postgresql+psycopg://aoi:aoi@db:5432/aoi
+      AOI_RUN_ID: compose
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/healthz"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  web:
+    build: ./web
+    environment:
+      API_BASE_URL: http://api:8000
+      AOI_RUN_ID: compose
+      HOSTNAME: 0.0.0.0
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+
+volumes:
+  db-data: {}
