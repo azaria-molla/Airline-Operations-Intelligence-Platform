@@ -1,4 +1,4 @@
-.PHONY: check api-check web-check up down logs fmt
+.PHONY: check api-check web-check up down reset logs fmt
 
 check: api-check web-check
 
@@ -19,6 +19,9 @@ up:
 	docker compose up --build
 
 down:
+	docker compose down
+
+reset:
 	docker compose down -v
 
 logs:
