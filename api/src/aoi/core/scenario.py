@@ -188,8 +188,9 @@ class Scenario(_Strict):
         if len(set(flight_ids)) != len(flight_ids):
             raise ValueError("duplicate flight_id in flights")
         # Parent spec: scenario-authored events use "{scenario_name}:evt-{seq:03d}".
-        # :03d pads to a minimum of three digits, so sequences >= 1000 are valid.
-        event_id_re = re.compile(rf"^{re.escape(self.name)}:evt-\d{{3,}}$")
+        # :03d pads to a minimum of three digits (001..999); 1000+ is unpadded.
+        # Reject overpadded forms (e.g. "evt-0001") so each sequence has one ID.
+        event_id_re = re.compile(rf"^{re.escape(self.name)}:evt-(0\d{{2}}|[1-9]\d{{2,}})$")
         for event in self.events:
             if not event_id_re.match(event.event_id):
                 raise ValueError(

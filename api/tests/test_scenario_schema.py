@@ -226,6 +226,22 @@ def test_accepts_event_id_with_four_digit_sequence() -> None:
     Scenario.model_validate(doc)
 
 
+def test_rejects_overpadded_event_sequence() -> None:
+    # "evt-0001" and "evt-001" both canonicalize to sequence 1; only the :03d form is valid.
+    doc = _minimal()
+    doc["events"].append(
+        {
+            "event_id": "00-flights-only:evt-0001",
+            "kind": "EstimatedArrivalRevised",
+            "event_time": "2026-12-15T05:30:00Z",
+            "received_at": "2026-12-15T05:30:10Z",
+            "source": "test",
+        }
+    )
+    with pytest.raises(ValidationError, match="evt-NNN"):
+        Scenario.model_validate(doc)
+
+
 def test_rejects_overflow_on_utc_conversion() -> None:
     doc = _minimal()
     # min-year with a positive offset underflows during astimezone(UTC).
