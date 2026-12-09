@@ -40,17 +40,14 @@ jobs:
           node-version: "20"
           cache: "pnpm"
           cache-dependency-path: web/package.json
-      - run: pnpm install --no-frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm lint
-      - run: pnpm test
-
-  playwright-cache:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-v1
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/package.json') }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
