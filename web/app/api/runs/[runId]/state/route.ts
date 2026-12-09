@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { fetchRunState } from "@/lib/api";
+import { UpstreamError, fetchRunState } from "@/lib/api";
 import { logger } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
@@ -25,7 +25,7 @@ export async function GET(
     return NextResponse.json(body);
   } catch (err) {
     const message = String(err);
-    const status = message.includes(" 404") ? 404 : 502;
+    const status = err instanceof UpstreamError && err.status === 404 ? 404 : 502;
     logger.error(
       {
         route: "/api/runs/[runId]/state",

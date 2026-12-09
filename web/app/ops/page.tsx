@@ -1,6 +1,28 @@
-import { fetchRunState, type FlightView, type RunState } from "@/lib/api";
+import { headers } from "next/headers";
+
+import type { FlightView, RunState } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
+
+async function fetchRunStateViaRouteHandler(
+  runId: string,
+): Promise<{ ok: true; state: RunState } | { ok: false; status: number; error: string }> {
+  // Per T02 spec, the Ops Board calls GET /runs/{id}/state via a server-side
+  // route handler, not direct to FastAPI — which also keeps API_BASE_URL out
+  // of this component and lets the handler log the proxy hop.
+  const h = await headers();
+  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
+  const proto = h.get("x-forwarded-proto") ?? "http";
+  const res = await fetch(
+    `${proto}://${host}/api/runs/${encodeURIComponent(runId)}/state`,
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    return { ok: false, status: res.status, error: text || res.statusText };
+  }
+  return { ok: true, state: (await res.json()) as RunState };
+}
 
 type OpsPageProps = {
   searchParams: Promise<{ run_id?: string }>;
@@ -68,11 +90,13 @@ function AlertsPanel() {
   );
 }
 
-async function loadState(runId: string): Promise<
-  { ok: true; state: RunState } | { ok: false; error: string }
-> {
+async function loadState(
+  runId: string,
+): Promise<{ ok: true; state: RunState } | { ok: false; error: string }> {
   try {
-    return { ok: true, state: await fetchRunState(runId) };
+    const result = await fetchRunStateViaRouteHandler(runId);
+    if (result.ok) return result;
+    return { ok: false, error: `${result.status} ${result.error}` };
   } catch (err) {
     return { ok: false, error: String(err) };
   }

@@ -38,4 +38,8 @@ def load_scenario(scenario_name: str, scenarios_dir: Path) -> Scenario:
     try:
         return Scenario.model_validate(raw)
     except ValidationError as exc:
-        raise ScenarioInvalidError(scenario_name, exc.errors(include_url=False).__repr__()) from exc
+        parts: list[str] = []
+        for err in exc.errors(include_url=False):
+            loc = ".".join(str(p) for p in err["loc"]) or "<root>"
+            parts.append(f"{loc}: {err['msg']}")
+        raise ScenarioInvalidError(scenario_name, "; ".join(parts)) from exc

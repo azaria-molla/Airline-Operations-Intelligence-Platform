@@ -80,12 +80,6 @@ class Event(_Strict):
     flight_id: str | None = None
     payload: dict[str, object] = Field(default_factory=dict)
 
-    @model_validator(mode="after")
-    def _received_not_before_recorded(self) -> Event:
-        # received_at may be earlier than event_time (out-of-order feed), but the
-        # inverse ordering constraint lives in the per-kind payload validators.
-        return self
-
 
 class Bag(_Strict):
     bag_id: str = Field(min_length=1, max_length=40)

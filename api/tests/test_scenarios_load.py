@@ -103,6 +103,25 @@ def test_invalid_scenario_name_is_rejected(engine: Engine, scenarios_dir: Path) 
     assert res.status_code == 400
 
 
+def test_invalid_yaml_returns_400_with_legible_body(
+    engine: Engine, scenarios_dir: Path, tmp_path: Path
+) -> None:
+    broken = scenarios_dir / "99-broken.yaml"
+    broken.write_text("name: broken\nflights: []\n")
+    try:
+        client = TestClient(app)
+        res = client.post("/scenarios/load", json={"scenario_name": "99-broken"})
+        assert res.status_code == 400
+        detail = res.json()["detail"]
+        # Legible = "<field path>: <message>" segments, not a repr of dicts.
+        assert isinstance(detail, str)
+        assert "'type':" not in detail and "'loc':" not in detail
+        assert "clock" in detail
+        assert "Field required" in detail or "flights" in detail
+    finally:
+        broken.unlink(missing_ok=True)
+
+
 def test_unknown_run_state_returns_404(engine: Engine, scenarios_dir: Path) -> None:
     client = TestClient(app)
     res = client.get("/runs/deadbeef/state")
