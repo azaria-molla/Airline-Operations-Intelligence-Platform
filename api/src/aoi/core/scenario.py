@@ -148,6 +148,26 @@ class Event(_Strict):
     def _normalize_times(cls, v: datetime) -> datetime:
         return _to_utc(v)
 
+    @model_validator(mode="after")
+    def _validate_payload_against_kind(self) -> Event:
+        # Validate the payload against its kind's schema when the kind is
+        # known to the engine. Kinds not yet implemented are accepted
+        # as-is so a scenario can carry them ahead of engine support.
+        # Deferred import keeps core.scenario free of engine runtime
+        # dependencies at module load time.
+        from aoi.core.events import parse_payload
+        from aoi.core.events.estimated_arrival_revised import EventPayloadError
+
+        try:
+            parse_payload(self.kind, self.payload)
+        except EventPayloadError as exc:
+            # Unknown kinds surface as EventPayloadError too; swallow only
+            # the "unknown event kind" case so the scenario still loads.
+            if str(exc).startswith("unknown event kind"):
+                return self
+            raise ValueError(str(exc)) from exc
+        return self
+
 
 class Bag(_Strict):
     bag_id: str = Field(min_length=1, max_length=40)

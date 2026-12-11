@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run_id}/step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Step */
+        post: operations["run_step_runs__run_id__step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/scenarios/load": {
         parameters: {
             query?: never;
@@ -82,6 +99,8 @@ export interface components {
             aircraft_type: string;
             /** Destination */
             destination: string;
+            /** Estimated Arrival */
+            estimated_arrival?: string | null;
             /** Flight Id */
             flight_id: string;
             /** Iata Flight Number */
@@ -152,6 +171,25 @@ export interface components {
             run_id: string;
             /** Scenario Name */
             scenario_name: string;
+        };
+        /** StepResponse */
+        StepResponse: {
+            /** Event Consumed */
+            event_consumed: string | null;
+            /**
+             * New Alerts
+             * @default []
+             */
+            new_alerts: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Updated Alerts
+             * @default []
+             */
+            updated_alerts: {
+                [key: string]: unknown;
+            }[];
         };
         /** ValidationError */
         ValidationError: {
@@ -233,6 +271,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunStateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_step_runs__run_id__step_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepResponse"];
                 };
             };
             /** @description Validation Error */

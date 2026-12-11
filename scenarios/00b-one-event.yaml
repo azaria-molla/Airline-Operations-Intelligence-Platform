@@ -1,0 +1,34 @@
+name: "00b-one-event"
+clock:
+  start_utc: "2026-12-15T05:00:00Z"
+mtt_defaults:
+  minutes: 40
+mtt_overrides: []
+flights:
+  - flight_id: "ET302:2026-12-15"
+    iata_flight_number: "ET302"
+    origin: "ADD"
+    destination: "NBO"
+    scheduled_departure: "2026-12-15T06:30:00Z"
+    scheduled_arrival: "2026-12-15T08:35:00Z"
+    tail: "ET-AUP"
+    aircraft_type: "B788"
+  - flight_id: "ET308:2026-12-15"
+    iata_flight_number: "ET308"
+    origin: "NBO"
+    destination: "ADD"
+    scheduled_departure: "2026-12-15T09:40:00Z"
+    scheduled_arrival: "2026-12-15T11:40:00Z"
+    tail: "ET-AUP"
+    aircraft_type: "B788"
+events:
+  - event_id: "00b-one-event:evt-001"
+    kind: "EstimatedArrivalRevised"
+    event_time: "2026-12-15T07:50:00Z"
+    received_at: "2026-12-15T07:52:00Z"
+    source: "ops-sim"
+    flight_id: "ET302:2026-12-15"
+    payload:
+      estimated_arrival: "2026-12-15T09:10:00Z"
+bags: []
+expected_alerts: []

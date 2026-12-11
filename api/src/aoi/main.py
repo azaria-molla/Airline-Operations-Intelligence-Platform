@@ -7,7 +7,12 @@ from pydantic import BaseModel
 
 from aoi import __version__
 from aoi.config import settings
-from aoi.core.runs import create_run_from_scenario, read_run_state
+from aoi.core.runs import (
+    UnknownRunError,
+    create_run_from_scenario,
+    read_run_state,
+    step_run,
+)
 from aoi.core.scenario_store import (
     ScenarioInvalidError,
     ScenarioNotFoundError,
@@ -45,6 +50,7 @@ class FlightView(BaseModel):
     scheduled_arrival: datetime
     tail: str
     aircraft_type: str
+    estimated_arrival: datetime | None = None
 
 
 class RunStateResponse(BaseModel):
@@ -53,6 +59,12 @@ class RunStateResponse(BaseModel):
     clock_start_utc: datetime
     flights: list[FlightView]
     alerts: list[dict[str, object]] = []
+
+
+class StepResponse(BaseModel):
+    event_consumed: str | None
+    new_alerts: list[dict[str, object]] = []
+    updated_alerts: list[dict[str, object]] = []
 
 
 @asynccontextmanager
@@ -93,6 +105,7 @@ def scenarios_load(req: LoadScenarioRequest) -> LoadScenarioResponse:
         run_id=result.run_id,
         scenario=scenario.name,
         loaded_flights=result.loaded_flights,
+        loaded_events=result.loaded_events,
     )
     return LoadScenarioResponse(
         run_id=result.run_id,
@@ -120,8 +133,24 @@ def run_state(run_id: str) -> RunStateResponse:
                 scheduled_arrival=f.scheduled_arrival,
                 tail=f.tail,
                 aircraft_type=f.aircraft_type,
+                estimated_arrival=f.estimated_arrival,
             )
             for f in state.flights
         ],
         alerts=[],
+    )
+
+
+@app.post("/runs/{run_id}/step", response_model=StepResponse)
+def run_step(run_id: str) -> StepResponse:
+    log = get_logger("aoi.engine")
+    try:
+        result = step_run(get_engine(), run_id)
+    except UnknownRunError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    log.info("step_applied", run_id=run_id, event_consumed=result.event_consumed)
+    return StepResponse(
+        event_consumed=result.event_consumed,
+        new_alerts=result.new_alerts,
+        updated_alerts=result.updated_alerts,
     )

@@ -107,6 +107,7 @@ def test_rejects_event_referencing_unknown_flight() -> None:
             "received_at": "2026-12-15T05:30:10Z",
             "source": "test",
             "flight_id": "XX999:2026-12-15",
+            "payload": {"estimated_arrival": "2026-12-15T09:00:00Z"},
         }
     )
     with pytest.raises(ValidationError, match="unknown flight_id"):
@@ -190,6 +191,7 @@ def test_rejects_event_id_outside_scenario_prefix() -> None:
             "event_time": "2026-12-15T05:30:00Z",
             "received_at": "2026-12-15T05:30:10Z",
             "source": "test",
+            "payload": {"estimated_arrival": "2026-12-15T09:00:00Z"},
         }
     )
     with pytest.raises(ValidationError, match="evt-NNN"):
@@ -205,6 +207,7 @@ def test_rejects_event_id_with_wrong_sequence_shape() -> None:
             "event_time": "2026-12-15T05:30:00Z",
             "received_at": "2026-12-15T05:30:10Z",
             "source": "test",
+            "payload": {"estimated_arrival": "2026-12-15T09:00:00Z"},
         }
     )
     with pytest.raises(ValidationError, match="evt-NNN"):
@@ -221,6 +224,7 @@ def test_accepts_event_id_with_four_digit_sequence() -> None:
             "event_time": "2026-12-15T05:30:00Z",
             "received_at": "2026-12-15T05:30:10Z",
             "source": "test",
+            "payload": {"estimated_arrival": "2026-12-15T09:00:00Z"},
         }
     )
     Scenario.model_validate(doc)
@@ -236,6 +240,7 @@ def test_rejects_overpadded_event_sequence() -> None:
             "event_time": "2026-12-15T05:30:00Z",
             "received_at": "2026-12-15T05:30:10Z",
             "source": "test",
+            "payload": {"estimated_arrival": "2026-12-15T09:00:00Z"},
         }
     )
     with pytest.raises(ValidationError, match="evt-NNN"):
