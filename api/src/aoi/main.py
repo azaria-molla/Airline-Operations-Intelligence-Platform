@@ -15,7 +15,7 @@ from aoi.core.runs import (
     create_run_from_scenario,
     read_run_alerts,
     read_run_state,
-    step_run,
+    step_run_in_conn,
 )
 from aoi.core.scenario_store import (
     ScenarioInvalidError,
@@ -23,7 +23,7 @@ from aoi.core.scenario_store import (
     load_scenario,
 )
 from aoi.db import get_engine, ping
-from aoi.flight_risk.engine import evaluate_run
+from aoi.flight_risk.engine import evaluate_run_in_conn
 from aoi.log import configure_logging, get_logger
 
 
@@ -173,8 +173,23 @@ def run_state(run_id: str) -> RunStateResponse:
 @app.post("/runs/{run_id}/step", response_model=StepResponse)
 def run_step(run_id: str) -> StepResponse:
     log = get_logger("aoi.engine")
+    # Apply the event and evaluate its alerts in one transaction so a
+    # retry after a failure cannot advance the run past an event whose
+    # alerts never persisted — the Replay rule in GLOSSARY.md.
+    new: list[AlertVersionView] = []
+    updated: list[AlertVersionView] = []
     try:
-        result = step_run(get_engine(), run_id)
+        with get_engine().begin() as conn:
+            result = step_run_in_conn(conn, run_id)
+            if result.event_consumed is not None and result.now_utc is not None:
+                evaluation = evaluate_run_in_conn(
+                    conn,
+                    run_id=run_id,
+                    triggering_event_id=result.event_consumed,
+                    now_utc=result.now_utc,
+                )
+                new = [AlertVersionView.from_core(a) for a in evaluation.new_alerts]
+                updated = [AlertVersionView.from_core(a) for a in evaluation.updated_alerts]
     except UnknownRunError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except UnknownEventKind as exc:
@@ -182,17 +197,6 @@ def run_step(run_id: str) -> StepResponse:
         # only when an event of a kind the engine does not yet apply is
         # queued (future kinds carried for forward compatibility).
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    new: list[AlertVersionView] = []
-    updated: list[AlertVersionView] = []
-    if result.event_consumed is not None and result.now_utc is not None:
-        evaluation = evaluate_run(
-            get_engine(),
-            run_id=run_id,
-            triggering_event_id=result.event_consumed,
-            now_utc=result.now_utc,
-        )
-        new = [AlertVersionView.from_core(a) for a in evaluation.new_alerts]
-        updated = [AlertVersionView.from_core(a) for a in evaluation.updated_alerts]
     log.info(
         "step_applied",
         run_id=run_id,

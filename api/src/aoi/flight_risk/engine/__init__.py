@@ -71,32 +71,54 @@ def evaluate_run(
     Horizon.
     """
     with engine.begin() as conn:
-        run_row = conn.execute(select(runs_t).where(runs_t.c.run_id == run_id)).one()
-        mtt = MttTable.from_overrides(
-            default_min=run_row.mtt_default_min,
-            overrides=run_row.mtt_overrides,
-        )
-        flights = _load_flights(conn, run_id)
-        edges = _load_edges(conn, run_id)
-        event_row = conn.execute(
-            select(events_t.c.event_time, events_t.c.received_at).where(
-                events_t.c.run_id == run_id,
-                events_t.c.event_id == triggering_event_id,
-            ),
-        ).one()
-        predecessor: dict[str, str] = {b: a for a, b in edges}
-        projected = _walk_projected(flights, predecessor, mtt)
-        confidence = _confidence_for(event_time=event_row.event_time, applied_at=now_utc)
-        new, updated = _emit_alerts(
+        return evaluate_run_in_conn(
             conn,
             run_id=run_id,
-            now_utc=now_utc,
             triggering_event_id=triggering_event_id,
-            confidence=confidence,
-            flights={f.flight_id: f for f in flights},
-            predecessor=predecessor,
-            projected=projected,
+            now_utc=now_utc,
         )
+
+
+def evaluate_run_in_conn(
+    conn: Connection,
+    *,
+    run_id: str,
+    triggering_event_id: str,
+    now_utc: datetime,
+) -> EvaluationResult:
+    """Variant of :func:`evaluate_run` that reuses an existing transaction.
+
+    Lets callers apply the triggering event (via
+    ``core.runs.step_run_in_conn``) and persist its alerts in one atomic
+    commit, so a failed evaluation cannot leave the event consumed with
+    no alerts written.
+    """
+    run_row = conn.execute(select(runs_t).where(runs_t.c.run_id == run_id)).one()
+    mtt = MttTable.from_overrides(
+        default_min=run_row.mtt_default_min,
+        overrides=run_row.mtt_overrides,
+    )
+    flights = _load_flights(conn, run_id)
+    edges = _load_edges(conn, run_id)
+    event_row = conn.execute(
+        select(events_t.c.event_time, events_t.c.received_at).where(
+            events_t.c.run_id == run_id,
+            events_t.c.event_id == triggering_event_id,
+        ),
+    ).one()
+    predecessor: dict[str, str] = {b: a for a, b in edges}
+    projected = _walk_projected(flights, predecessor, mtt)
+    confidence = _confidence_for(event_time=event_row.event_time, applied_at=now_utc)
+    new, updated = _emit_alerts(
+        conn,
+        run_id=run_id,
+        now_utc=now_utc,
+        triggering_event_id=triggering_event_id,
+        confidence=confidence,
+        flights={f.flight_id: f for f in flights},
+        predecessor=predecessor,
+        projected=projected,
+    )
     return EvaluationResult(new_alerts=new, updated_alerts=updated)
 
 
@@ -240,14 +262,16 @@ def _emit_alerts(
     # Load the current latest version per existing alert so we can
     # distinguish new Alerts from follow-up Alert Versions on the same
     # Alert. Glossary: "A new version is written whenever new Events
-    # change the risk picture" — a repeat event that leaves the delay on
-    # the same minute still produces a new Version with a new
-    # ``triggering_event_id``.
+    # change the risk picture for the affected Flight" — so we also pull
+    # the previous ``projected_departure`` and only emit a new Version
+    # when this event actually moves that minute, to avoid an unrelated
+    # event re-stamping an alert with a new trigger and confidence.
     current = conn.execute(
         select(
             alerts_t.c.alert_id,
             alerts_t.c.affected_flight_id,
             alert_versions_t.c.version,
+            alert_versions_t.c.projected_departure,
         )
         .select_from(
             alerts_t.join(
@@ -259,22 +283,33 @@ def _emit_alerts(
         .where(alerts_t.c.run_id == run_id),
     ).all()
     latest_version: dict[str, int] = {}
+    latest_projected: dict[str, datetime] = {}
     for r in current:
         prev_version = latest_version.get(r.affected_flight_id)
         if prev_version is None or r.version > prev_version:
             latest_version[r.affected_flight_id] = r.version
+            latest_projected[r.affected_flight_id] = r.projected_departure
 
     # Flights in deterministic order so successive ties sort predictably.
     for fid in sorted(projected):
         f = flights[fid]
         p = projected[fid]
-        if f.scheduled_departure > horizon:
+        # Propagation Horizon is a forward window from the replay clock:
+        # skip flights already past their scheduled departure as well as
+        # ones beyond the 6-hour upper bound, so a past-schedule flight
+        # cannot receive a first alert with 0-minute lead time.
+        if f.scheduled_departure < now_utc or f.scheduled_departure > horizon:
             continue
         delta = p.projected_departure - f.scheduled_departure
         projected_delay_min = int(delta.total_seconds() // 60)
         if projected_delay_min < ALERT_THRESHOLD_MIN:
             continue
         prev_version = latest_version.get(fid)
+        # Suppress a re-emission when this event did not change the risk
+        # picture for this flight: same projected_departure as the
+        # previous Version means an unrelated event flowed through.
+        if prev_version is not None and latest_projected.get(fid) == p.projected_departure:
+            continue
         next_version = (prev_version + 1) if prev_version is not None else 1
         alert_id = f"alert-{fid}"
         lead_time_min = max(0, int((f.scheduled_departure - now_utc).total_seconds() // 60))
@@ -351,4 +386,5 @@ __all__ = [
     "EmittedAlert",
     "EvaluationResult",
     "evaluate_run",
+    "evaluate_run_in_conn",
 ]

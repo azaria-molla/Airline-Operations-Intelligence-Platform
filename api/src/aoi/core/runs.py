@@ -205,58 +205,68 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
     atomically; returns ``event_consumed=None`` if the queue is empty.
     """
     with engine.begin() as conn:
-        run_row = conn.execute(select(runs_t).where(runs_t.c.run_id == run_id)).one_or_none()
-        if run_row is None:
-            raise UnknownRunError(f"unknown run_id {run_id}")
+        return step_run_in_conn(conn, run_id)
 
-        # Tie-break on numeric event sequence, not text, so evt-1000 sorts
-        # after evt-999 at the same received_at. Split on ":evt-" (the
-        # scenario-name separator is excluded from scenario names, so the
-        # suffix is unambiguous) and cast to BigInteger so sequences past
-        # the 32-bit range still fit.
-        event_seq = sql_cast(func.split_part(events_t.c.event_id, ":evt-", 2), BigInteger)
-        event_row = conn.execute(
-            select(events_t)
-            .where(events_t.c.run_id == run_id, events_t.c.applied_at.is_(None))
-            .order_by(events_t.c.received_at.asc(), event_seq.asc())
-            .limit(1),
-        ).one_or_none()
-        if event_row is None:
-            return StepResult(event_consumed=None, now_utc=None)
 
-        # Engine clock advances to the applied event's received_at so the
-        # resulting flight_state and snapshot reflect the event's own
-        # time, not the wall clock of this process.
-        now_utc = event_row.received_at
-        applied_at = datetime.now(UTC)
-        _apply_event(
-            conn,
+def step_run_in_conn(conn: Connection, run_id: str) -> StepResult:
+    """Variant of :func:`step_run` that reuses an existing transaction.
+
+    Lets an outer caller apply the event and run alert evaluation in one
+    atomic commit so a failed evaluation does not leave the event
+    consumed with no alerts written for it.
+    """
+    run_row = conn.execute(select(runs_t).where(runs_t.c.run_id == run_id)).one_or_none()
+    if run_row is None:
+        raise UnknownRunError(f"unknown run_id {run_id}")
+
+    # Tie-break on numeric event sequence, not text, so evt-1000 sorts
+    # after evt-999 at the same received_at. Split on ":evt-" (the
+    # scenario-name separator is excluded from scenario names, so the
+    # suffix is unambiguous) and cast to BigInteger so sequences past
+    # the 32-bit range still fit.
+    event_seq = sql_cast(func.split_part(events_t.c.event_id, ":evt-", 2), BigInteger)
+    event_row = conn.execute(
+        select(events_t)
+        .where(events_t.c.run_id == run_id, events_t.c.applied_at.is_(None))
+        .order_by(events_t.c.received_at.asc(), event_seq.asc())
+        .limit(1),
+    ).one_or_none()
+    if event_row is None:
+        return StepResult(event_consumed=None, now_utc=None)
+
+    # Engine clock advances to the applied event's received_at so the
+    # resulting flight_state and snapshot reflect the event's own
+    # time, not the wall clock of this process.
+    now_utc = event_row.received_at
+    applied_at = datetime.now(UTC)
+    _apply_event(
+        conn,
+        run_id=run_id,
+        event_id=event_row.event_id,
+        kind=event_row.kind,
+        flight_id=event_row.flight_id,
+        payload=event_row.payload,
+        now=now_utc,
+    )
+
+    conn.execute(
+        update(events_t)
+        .where(
+            events_t.c.run_id == run_id,
+            events_t.c.event_id == event_row.event_id,
+        )
+        .values(applied_at=applied_at),
+    )
+
+    flights_view = _load_flights_view(conn, run_id)
+    conn.execute(
+        insert(state_snapshots_t).values(
             run_id=run_id,
-            event_id=event_row.event_id,
-            kind=event_row.kind,
-            flight_id=event_row.flight_id,
-            payload=event_row.payload,
-            now=now_utc,
-        )
-
-        conn.execute(
-            update(events_t)
-            .where(
-                events_t.c.run_id == run_id,
-                events_t.c.event_id == event_row.event_id,
-            )
-            .values(applied_at=applied_at),
-        )
-
-        flights_view = _load_flights_view(conn, run_id)
-        conn.execute(
-            insert(state_snapshots_t).values(
-                run_id=run_id,
-                after_event_id=event_row.event_id,
-                state=_snapshot_from_flights(flights_view, now_utc=now_utc),
-                created_at=applied_at,
-            ),
-        )
+            after_event_id=event_row.event_id,
+            state=_snapshot_from_flights(flights_view, now_utc=now_utc),
+            created_at=applied_at,
+        ),
+    )
 
     return StepResult(event_consumed=event_row.event_id, now_utc=now_utc)
 

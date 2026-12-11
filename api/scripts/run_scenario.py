@@ -32,6 +32,7 @@ class ExpectedAlert:
     risk_category: str
     confidence: str
     projected_delay_min: int
+    first_detected_after_event_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ class ProducedAlert:
     risk_category: str
     confidence: str
     projected_delay_min: int
+    first_detected_after_event_id: str | None = None
 
 
 class _ApiClient(Protocol):
@@ -58,6 +60,7 @@ def load_expected(scenario_name: str) -> list[ExpectedAlert]:
                 risk_category=item["risk_category"],
                 confidence=item.get("confidence", "firm"),
                 projected_delay_min=item["projected_delay_min"],
+                first_detected_after_event_id=item.get("first_detected_after_event_id"),
             ),
         )
     return out
@@ -68,11 +71,17 @@ def run_scenario(scenario_name: str, client: _ApiClient) -> list[ProducedAlert]:
     assert load["status_code"] == 200, load  # inprocess client shape
     run_id = load["json"]["run_id"]
 
+    # First-detection event per affected flight: the ``event_consumed``
+    # of the step whose response first lists an alert on that flight.
+    first_detected: dict[str, str] = {}
     while True:
         step = client.post(f"/runs/{run_id}/step")
         assert step["status_code"] == 200, step
-        if step["json"]["event_consumed"] is None:
+        body = step["json"]
+        if body["event_consumed"] is None:
             break
+        for a in body["new_alerts"]:
+            first_detected.setdefault(a["affected_flight_id"], body["event_consumed"])
 
     alerts = client.get(f"/runs/{run_id}/alerts")
     assert alerts["status_code"] == 200, alerts
@@ -83,6 +92,7 @@ def run_scenario(scenario_name: str, client: _ApiClient) -> list[ProducedAlert]:
             risk_category=r["risk_category"],
             confidence=r["confidence"],
             projected_delay_min=r["projected_delay_min"],
+            first_detected_after_event_id=first_detected.get(r["affected_flight_id"]),
         )
         for r in rows
     ]
@@ -136,6 +146,15 @@ def diff(expected: list[ExpectedAlert], produced: list[ProducedAlert]) -> Verdic
                 "wrong_risk",
                 f"{fid} projected_delay_min: expected {e.projected_delay_min}, "
                 f"got {p.projected_delay_min}",
+            )
+        if (
+            e.first_detected_after_event_id is not None
+            and p.first_detected_after_event_id != e.first_detected_after_event_id
+        ):
+            return Verdict(
+                "wrong_risk",
+                f"{fid} first_detected_after_event_id: expected "
+                f"{e.first_detected_after_event_id}, got {p.first_detected_after_event_id}",
             )
     # The "wrong_flight" verdict is reserved for the special case of
     # equal counts but disjoint flight sets; that was ruled out above by
