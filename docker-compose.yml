@@ -19,7 +19,7 @@ services:
     build: ./api
     environment:
       AOI_DATABASE_URL: postgresql+psycopg://aoi:aoi@db:5432/aoi
-      AOI_RUN_ID: compose
+      AOI_DEPLOYMENT: compose
       AOI_SCENARIOS_DIR: /app/scenarios
     volumes:
       - ./scenarios:/app/scenarios:ro
@@ -38,7 +38,7 @@ services:
     build: ./web
     environment:
       API_BASE_URL: http://api:8000
-      AOI_RUN_ID: compose
+      AOI_DEPLOYMENT: compose
       HOSTNAME: 0.0.0.0
     depends_on:
       api:

@@ -1,9 +1,9 @@
 import pino from "pino";
 
-const runId = process.env.AOI_RUN_ID ?? "local";
+const deployment = process.env.AOI_DEPLOYMENT ?? "local";
 
 export const logger = pino({
-  base: { run_id: runId },
+  base: { deployment },
   level: process.env.LOG_LEVEL ?? "info",
   timestamp: pino.stdTimeFunctions.isoTime,
   formatters: {

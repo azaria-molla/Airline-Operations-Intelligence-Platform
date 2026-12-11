@@ -1,9 +1,9 @@
 """Integration test for POST /scenarios/load + GET /runs/{id}/state.
 
-Uses an in-memory SQLite engine wired through ``aoi.db.get_engine``'s
-cache and the ``core.tables`` metadata; Postgres-specific features aren't
-needed for this slice (no server-side defaults are exercised in the
-test — ``created_at`` is DB-supplied and simply not asserted on).
+Runs against the real Postgres schema produced by ``alembic upgrade head``
+(see ``conftest.py``); Postgres-specific behaviour (timezone-aware
+``DateTime``, ``ON DELETE CASCADE``, ``server_default=now()``) is exercised
+on every run.
 """
 
 from __future__ import annotations
@@ -14,36 +14,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
-from aoi import db as db_module
-from aoi import main as main_module
 from aoi.config import settings
-from aoi.core.tables import metadata
 from aoi.main import app
-
-
-@pytest.fixture
-def engine(tmp_path: Path) -> Iterator[Engine]:
-    db_path = tmp_path / "test.db"
-    eng = create_engine(f"sqlite+pysqlite:///{db_path}", future=True)
-    metadata.create_all(eng)
-
-    def _stub() -> Engine:
-        return eng
-
-    db_module.get_engine.cache_clear()
-    db_original = db_module.get_engine
-    main_original = main_module.get_engine
-    db_module.get_engine = _stub  # type: ignore[assignment]
-    main_module.get_engine = _stub  # type: ignore[assignment]
-    try:
-        yield eng
-    finally:
-        db_module.get_engine = db_original  # type: ignore[assignment]
-        main_module.get_engine = main_original  # type: ignore[assignment]
-        db_module.get_engine.cache_clear()
 
 
 @pytest.fixture
@@ -75,9 +49,7 @@ def test_load_scenario_creates_run_and_state_is_readable(
     s = state.json()
     assert s["run_id"] == run_id
     assert s["scenario_name"] == "00-flights-only"
-    # SQLite strips tz info on round-trip; compare the naive instant.
-    got = datetime.fromisoformat(s["clock_start_utc"]).replace(tzinfo=None)
-    assert got == datetime(2026, 12, 15, 5, 0, tzinfo=UTC).replace(tzinfo=None)
+    assert datetime.fromisoformat(s["clock_start_utc"]) == datetime(2026, 12, 15, 5, 0, tzinfo=UTC)
     assert s["alerts"] == []
     assert [f["flight_id"] for f in s["flights"]] == [
         "ET302:2026-12-15",

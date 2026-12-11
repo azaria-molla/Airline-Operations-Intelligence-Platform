@@ -1,6 +1,10 @@
-.PHONY: check api-check web-check up down reset logs fmt
+.PHONY: check api-check web-check api-types up down reset logs fmt
 
 check: api-check web-check
+
+api-types:
+	cd api && python3 scripts/export_openapi.py > /tmp/aoi-openapi.json
+	cd web && pnpm run gen:api-types
 
 api-check:
 	cd api && ruff check . \
