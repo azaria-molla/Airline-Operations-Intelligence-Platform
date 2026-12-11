@@ -1,15 +1,16 @@
 .PHONY: check api-check web-check api-types up down reset logs fmt
 
 # Intermediate JSON the Python exporter writes and the TS generator reads.
-# Kept in one place so the two call sites can't drift.
-OPENAPI_JSON := $(abspath api/build/openapi.json)
-
+# Each recipe refers to the shared file through a fixed path relative to
+# its own working directory, so the absolute checkout path is never
+# interpolated into a shell word — quirky characters in the path (spaces,
+# apostrophes, …) cannot break the recipe.
 check: api-check web-check
 
 api-types:
-	mkdir -p "$$(dirname '$(OPENAPI_JSON)')"
-	cd api && python3 scripts/export_openapi.py > '$(OPENAPI_JSON)'
-	cd web && pnpm exec openapi-typescript '$(OPENAPI_JSON)' -o lib/api-types.ts
+	mkdir -p api/build
+	cd api && python3 scripts/export_openapi.py > build/openapi.json
+	cd web && pnpm exec openapi-typescript ../api/build/openapi.json -o lib/api-types.ts
 
 api-check:
 	cd api && ruff check . \
