@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run_id}/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run Alerts */
+        get: operations["run_alerts_runs__run_id__alerts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/{run_id}/state": {
         parameters: {
             query?: never;
@@ -93,6 +110,52 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AlertVersionView */
+        AlertVersionView: {
+            /** Affected Flight Id */
+            affected_flight_id: string;
+            /** Alert Id */
+            alert_id: string;
+            /**
+             * Confidence
+             * @enum {string}
+             */
+            confidence: "firm" | "tentative";
+            /** Dependency Summary */
+            dependency_summary: string;
+            /**
+             * Issued At
+             * Format: date-time
+             */
+            issued_at: string;
+            /** Lead Time Min */
+            lead_time_min: number;
+            /** Narrative */
+            narrative: string;
+            /** Projected Delay Min */
+            projected_delay_min: number;
+            /**
+             * Projected Departure
+             * Format: date-time
+             */
+            projected_departure: string;
+            /**
+             * Risk Category
+             * @enum {string}
+             */
+            risk_category: "low" | "medium" | "high";
+            /** Triggering Event Id */
+            triggering_event_id: string;
+            /** Version */
+            version: number;
+        };
+        /** AlertsResponse */
+        AlertsResponse: {
+            /** Alerts */
+            alerts: components["schemas"]["AlertVersionView"][];
+            /** Run Id */
+            run_id: string;
+        };
         /** FlightView */
         FlightView: {
             /** Aircraft Type */
@@ -157,9 +220,7 @@ export interface components {
              * Alerts
              * @default []
              */
-            alerts: {
-                [key: string]: unknown;
-            }[];
+            alerts: components["schemas"]["AlertVersionView"][];
             /**
              * Clock Start Utc
              * Format: date-time
@@ -180,16 +241,12 @@ export interface components {
              * New Alerts
              * @default []
              */
-            new_alerts: {
-                [key: string]: unknown;
-            }[];
+            new_alerts: components["schemas"]["AlertVersionView"][];
             /**
              * Updated Alerts
              * @default []
              */
-            updated_alerts: {
-                [key: string]: unknown;
-            }[];
+            updated_alerts: components["schemas"]["AlertVersionView"][];
         };
         /** ValidationError */
         ValidationError: {
@@ -249,6 +306,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    run_alerts_runs__run_id__alerts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

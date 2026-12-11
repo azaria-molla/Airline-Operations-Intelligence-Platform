@@ -9,6 +9,7 @@ export const apiBase = process.env.API_BASE_URL ?? "http://api:8000";
 export type Greeting = components["schemas"]["Greeting"];
 export type FlightView = components["schemas"]["FlightView"];
 export type RunState = components["schemas"]["RunStateResponse"];
+export type AlertVersion = components["schemas"]["AlertVersionView"];
 
 export async function fetchGreeting(): Promise<Greeting> {
   const res = await fetch(`${apiBase}/greeting`, { cache: "no-store" });

@@ -11,10 +11,13 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    Integer,
     MetaData,
     PrimaryKeyConstraint,
     String,
     Table,
+    Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -28,6 +31,13 @@ runs = Table(
     Column("scenario_name", String(80), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
     Column("clock_start_utc", DateTime(timezone=True), nullable=False),
+    Column("mtt_default_min", Integer, nullable=False, server_default=text("40")),
+    Column(
+        "mtt_overrides",
+        JSONB,
+        nullable=False,
+        server_default=text("'[]'::jsonb"),
+    ),
 )
 
 flights = Table(
@@ -84,6 +94,64 @@ flight_states = Table(
         name="fk_flight_states_flight",
         ondelete="CASCADE",
     ),
+)
+
+dependencies = Table(
+    "dependencies",
+    metadata,
+    Column("run_id", String(64), nullable=False),
+    Column("kind", String(32), nullable=False),
+    Column("from_flight_id", String(40), nullable=False),
+    Column("to_flight_id", String(40), nullable=False),
+    PrimaryKeyConstraint(
+        "run_id", "kind", "from_flight_id", "to_flight_id", name="pk_dependencies"
+    ),
+    ForeignKeyConstraint(
+        ["run_id"], ["runs.run_id"], name="fk_dependencies_run", ondelete="CASCADE"
+    ),
+    Index("ix_dependencies_from", "run_id", "from_flight_id"),
+)
+
+alerts = Table(
+    "alerts",
+    metadata,
+    Column("run_id", String(64), nullable=False),
+    Column("alert_id", String(80), nullable=False),
+    Column("affected_flight_id", String(40), nullable=False),
+    PrimaryKeyConstraint("run_id", "alert_id", name="pk_alerts"),
+    ForeignKeyConstraint(["run_id"], ["runs.run_id"], name="fk_alerts_run", ondelete="CASCADE"),
+    UniqueConstraint("run_id", "affected_flight_id", name="uq_alerts_run_flight"),
+)
+
+alert_versions = Table(
+    "alert_versions",
+    metadata,
+    Column("run_id", String(64), nullable=False),
+    Column("alert_id", String(80), nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("issued_at", DateTime(timezone=True), nullable=False),
+    Column("triggering_event_id", String(100), nullable=False),
+    Column("projected_delay_min", Integer, nullable=False),
+    Column("projected_departure", DateTime(timezone=True), nullable=False),
+    Column("risk_category", String(16), nullable=False),
+    Column("confidence", String(16), nullable=False),
+    Column("lead_time_min", Integer, nullable=False),
+    Column("dependency_summary", Text, nullable=False),
+    Column("narrative", Text, nullable=False),
+    Column(
+        "dependency_path",
+        JSONB,
+        nullable=False,
+        server_default=text("'[]'::jsonb"),
+    ),
+    PrimaryKeyConstraint("run_id", "alert_id", "version", name="pk_alert_versions"),
+    ForeignKeyConstraint(
+        ["run_id", "alert_id"],
+        ["alerts.run_id", "alerts.alert_id"],
+        name="fk_alert_versions_alert",
+        ondelete="CASCADE",
+    ),
+    Index("ix_alert_versions_run", "run_id", "issued_at"),
 )
 
 state_snapshots = Table(

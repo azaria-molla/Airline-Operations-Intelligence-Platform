@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -9,10 +10,12 @@ from aoi import __version__
 from aoi.config import settings
 from aoi.core.events import UnknownEventKind
 from aoi.core.runs import (
+    AlertView,
     UnknownRunError,
     create_run_from_scenario,
+    read_run_alerts,
     read_run_state,
-    step_run,
+    step_run_in_conn,
 )
 from aoi.core.scenario_store import (
     ScenarioInvalidError,
@@ -20,6 +23,7 @@ from aoi.core.scenario_store import (
     load_scenario,
 )
 from aoi.db import get_engine, ping
+from aoi.flight_risk.engine import compute_projections, evaluate_run_in_conn
 from aoi.log import configure_logging, get_logger
 
 
@@ -54,18 +58,42 @@ class FlightView(BaseModel):
     estimated_arrival: datetime | None = None
 
 
+class AlertVersionView(BaseModel):
+    alert_id: str
+    affected_flight_id: str
+    version: int
+    issued_at: datetime
+    triggering_event_id: str
+    projected_delay_min: int
+    projected_departure: datetime
+    risk_category: Literal["low", "medium", "high"]
+    confidence: Literal["firm", "tentative"]
+    lead_time_min: int
+    dependency_summary: str
+    narrative: str
+
+    @classmethod
+    def from_core(cls, a: AlertView) -> "AlertVersionView":
+        return cls.model_validate(a, from_attributes=True)
+
+
 class RunStateResponse(BaseModel):
     run_id: str
     scenario_name: str
     clock_start_utc: datetime
     flights: list[FlightView]
-    alerts: list[dict[str, object]] = []
+    alerts: list[AlertVersionView] = []
 
 
 class StepResponse(BaseModel):
     event_consumed: str | None
-    new_alerts: list[dict[str, object]] = []
-    updated_alerts: list[dict[str, object]] = []
+    new_alerts: list[AlertVersionView] = []
+    updated_alerts: list[AlertVersionView] = []
+
+
+class AlertsResponse(BaseModel):
+    run_id: str
+    alerts: list[AlertVersionView]
 
 
 @asynccontextmanager
@@ -138,15 +166,37 @@ def run_state(run_id: str) -> RunStateResponse:
             )
             for f in state.flights
         ],
-        alerts=[],
+        alerts=[AlertVersionView.from_core(a) for a in state.alerts],
     )
 
 
 @app.post("/runs/{run_id}/step", response_model=StepResponse)
 def run_step(run_id: str) -> StepResponse:
     log = get_logger("aoi.engine")
+    # Apply the event and evaluate its alerts in one transaction so a
+    # retry after a failure cannot advance the run past an event whose
+    # alerts never persisted — the Replay rule in GLOSSARY.md.
+    new: list[AlertVersionView] = []
+    updated: list[AlertVersionView] = []
     try:
-        result = step_run(get_engine(), run_id)
+        with get_engine().begin() as conn:
+            # Baseline projection per flight BEFORE the next event is
+            # applied; evaluate_run uses this to emit an Alert Version
+            # only for flights the event itself moved. step_run_in_conn
+            # takes a per-run lock, so this read is ordered with the
+            # subsequent apply.
+            prior_projections = compute_projections(conn, run_id)
+            result = step_run_in_conn(conn, run_id)
+            if result.event_consumed is not None and result.now_utc is not None:
+                evaluation = evaluate_run_in_conn(
+                    conn,
+                    run_id=run_id,
+                    triggering_event_id=result.event_consumed,
+                    now_utc=result.now_utc,
+                    prior_projections=prior_projections,
+                )
+                new = [AlertVersionView.from_core(a) for a in evaluation.new_alerts]
+                updated = [AlertVersionView.from_core(a) for a in evaluation.updated_alerts]
     except UnknownRunError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except UnknownEventKind as exc:
@@ -154,9 +204,26 @@ def run_step(run_id: str) -> StepResponse:
         # only when an event of a kind the engine does not yet apply is
         # queued (future kinds carried for forward compatibility).
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    log.info("step_applied", run_id=run_id, event_consumed=result.event_consumed)
+    log.info(
+        "step_applied",
+        run_id=run_id,
+        event_consumed=result.event_consumed,
+        new_alerts=len(new),
+        updated_alerts=len(updated),
+    )
     return StepResponse(
         event_consumed=result.event_consumed,
-        new_alerts=result.new_alerts,
-        updated_alerts=result.updated_alerts,
+        new_alerts=new,
+        updated_alerts=updated,
+    )
+
+
+@app.get("/runs/{run_id}/alerts", response_model=AlertsResponse)
+def run_alerts(run_id: str) -> AlertsResponse:
+    alerts = read_run_alerts(get_engine(), run_id)
+    if alerts is None:
+        raise HTTPException(status_code=404, detail=f"unknown run_id {run_id}")
+    return AlertsResponse(
+        run_id=run_id,
+        alerts=[AlertVersionView.from_core(a) for a in alerts],
     )
