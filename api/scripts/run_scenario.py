@@ -18,7 +18,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import yaml
 
@@ -88,9 +88,12 @@ def run_scenario(scenario_name: str, client: _ApiClient) -> list[ProducedAlert]:
     ]
 
 
+VerdictKind = Literal["exact", "missing", "extra", "wrong_flight", "wrong_risk"]
+
+
 @dataclass(frozen=True)
 class Verdict:
-    kind: str  # exact | missing | extra | wrong_flight | wrong_risk
+    kind: VerdictKind
     detail: str
 
 
@@ -140,45 +143,42 @@ def diff(expected: list[ExpectedAlert], produced: list[ProducedAlert]) -> Verdic
     return Verdict("exact", "")
 
 
-class _InprocessClient:
-    """Client that invokes the FastAPI app in-process via ``TestClient``.
+class _Client:
+    """Thin adapter over an underlying HTTP-like transport.
 
-    Lets ``scripts/run_scenario.py`` run against a live Postgres without a
-    running Uvicorn; integration tests use the same entry point so the
-    harness exercises what the demo runs.
+    Both ``TestClient`` (in-process) and ``httpx.Client`` (network) share
+    ``.get``/``.post``, so one adapter class with a transport factory is
+    enough. The harness only needs ``{status_code, json}`` from each call.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, transport: Any) -> None:
+        self._transport = transport
+
+    @classmethod
+    def inprocess(cls) -> _Client:
         # Imported lazily so the module imports cleanly in environments
         # without the API package installed (e.g. docs-only tooling).
         from fastapi.testclient import TestClient
 
         from aoi.main import app
 
-        self._client = TestClient(app)
+        return cls(TestClient(app))
 
-    def post(self, path: str, json: dict[str, Any] | None = None) -> Any:
-        res = self._client.post(path, json=json)
-        return {"status_code": res.status_code, "json": res.json()}
-
-    def get(self, path: str) -> Any:
-        res = self._client.get(path)
-        return {"status_code": res.status_code, "json": res.json()}
-
-
-class _HttpClient:
-    def __init__(self, base_url: str) -> None:
+    @classmethod
+    def http(cls, base_url: str) -> _Client:
         import httpx
 
-        self._client = httpx.Client(base_url=base_url, timeout=30.0)
+        return cls(httpx.Client(base_url=base_url, timeout=30.0))
+
+    @staticmethod
+    def _wrap(res: Any) -> dict[str, Any]:
+        return {"status_code": res.status_code, "json": res.json()}
 
     def post(self, path: str, json: dict[str, Any] | None = None) -> Any:
-        res = self._client.post(path, json=json)
-        return {"status_code": res.status_code, "json": res.json()}
+        return self._wrap(self._transport.post(path, json=json))
 
     def get(self, path: str) -> Any:
-        res = self._client.get(path)
-        return {"status_code": res.status_code, "json": res.json()}
+        return self._wrap(self._transport.get(path))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     expected = load_expected(args.scenario_name)
-    client: _ApiClient = _InprocessClient() if args.inprocess else _HttpClient(args.base_url)
+    client: _ApiClient = _Client.inprocess() if args.inprocess else _Client.http(args.base_url)
     produced = run_scenario(args.scenario_name, client)
     verdict = diff(expected, produced)
     print(

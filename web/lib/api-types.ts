@@ -116,8 +116,11 @@ export interface components {
             affected_flight_id: string;
             /** Alert Id */
             alert_id: string;
-            /** Confidence */
-            confidence: string;
+            /**
+             * Confidence
+             * @enum {string}
+             */
+            confidence: "firm" | "tentative";
             /** Dependency Summary */
             dependency_summary: string;
             /**
@@ -136,8 +139,11 @@ export interface components {
              * Format: date-time
              */
             projected_departure: string;
-            /** Risk Category */
-            risk_category: string;
+            /**
+             * Risk Category
+             * @enum {string}
+             */
+            risk_category: "low" | "medium" | "high";
             /** Triggering Event Id */
             triggering_event_id: string;
             /** Version */

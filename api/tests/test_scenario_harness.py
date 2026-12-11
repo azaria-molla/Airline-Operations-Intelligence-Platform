@@ -10,8 +10,10 @@ hand-authored expectation.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from sqlalchemy.engine import Engine
@@ -29,38 +31,39 @@ def scenarios_dir() -> Iterator[Path]:
         settings.scenarios_dir = original
 
 
-def test_single_rotation_hop_matches_expected_exactly(engine: Engine, scenarios_dir: Path) -> None:
-    # Imported here so the module imports cleanly even without
-    # ``scripts/`` on ``sys.path`` in environments that only consume the
-    # package (see tests/conftest.py adds ``src``, not ``scripts``).
-    import sys
+@pytest.fixture(scope="module")
+def run_scenario_mod() -> Iterator[ModuleType]:
+    """Import the ``scripts/run_scenario.py`` harness as a module.
 
+    ``scripts/`` isn't on ``sys.path`` for the test session; add it once
+    at module scope so both tests share the import.
+    """
     scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
     sys.path.insert(0, str(scripts_dir))
     try:
-        import run_scenario
+        import run_scenario  # type: ignore[import-not-found]
+
+        yield run_scenario
     finally:
         sys.path.remove(str(scripts_dir))
 
-    client = run_scenario._InprocessClient()
-    expected = run_scenario.load_expected("02-single-rotation-hop")
-    produced = run_scenario.run_scenario("02-single-rotation-hop", client)
-    verdict = run_scenario.diff(expected, produced)
+
+def test_single_rotation_hop_matches_expected_exactly(
+    engine: Engine, scenarios_dir: Path, run_scenario_mod: ModuleType
+) -> None:
+    client = run_scenario_mod._Client.inprocess()
+    expected = run_scenario_mod.load_expected("02-single-rotation-hop")
+    produced = run_scenario_mod.run_scenario("02-single-rotation-hop", client)
+    verdict = run_scenario_mod.diff(expected, produced)
     assert verdict.kind == "exact", (verdict, produced, expected)
 
 
-def test_harness_diff_detects_missing_extra_and_wrong_risk() -> None:
-    import sys
-
-    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
-    sys.path.insert(0, str(scripts_dir))
-    try:
-        import run_scenario
-    finally:
-        sys.path.remove(str(scripts_dir))
-
+def test_harness_diff_detects_missing_extra_and_wrong_risk(
+    run_scenario_mod: ModuleType,
+) -> None:
+    rs = run_scenario_mod
     expected = [
-        run_scenario.ExpectedAlert(
+        rs.ExpectedAlert(
             affected_flight_id="F1",
             risk_category="medium",
             confidence="firm",
@@ -68,44 +71,49 @@ def test_harness_diff_detects_missing_extra_and_wrong_risk() -> None:
         )
     ]
     # missing
-    v = run_scenario.diff(expected, [])
-    assert v.kind == "missing"
+    assert rs.diff(expected, []).kind == "missing"
     # extra
-    v = run_scenario.diff(
-        [],
-        [
-            run_scenario.ProducedAlert(
-                affected_flight_id="F1",
-                risk_category="medium",
-                confidence="firm",
-                projected_delay_min=30,
-            )
-        ],
+    assert (
+        rs.diff(
+            [],
+            [
+                rs.ProducedAlert(
+                    affected_flight_id="F1",
+                    risk_category="medium",
+                    confidence="firm",
+                    projected_delay_min=30,
+                )
+            ],
+        ).kind
+        == "extra"
     )
-    assert v.kind == "extra"
     # wrong_flight: disjoint flight sets
-    v = run_scenario.diff(
-        expected,
-        [
-            run_scenario.ProducedAlert(
-                affected_flight_id="F2",
-                risk_category="medium",
-                confidence="firm",
-                projected_delay_min=30,
-            )
-        ],
+    assert (
+        rs.diff(
+            expected,
+            [
+                rs.ProducedAlert(
+                    affected_flight_id="F2",
+                    risk_category="medium",
+                    confidence="firm",
+                    projected_delay_min=30,
+                )
+            ],
+        ).kind
+        == "wrong_flight"
     )
-    assert v.kind == "wrong_flight"
     # wrong_risk: same flight, different risk
-    v = run_scenario.diff(
-        expected,
-        [
-            run_scenario.ProducedAlert(
-                affected_flight_id="F1",
-                risk_category="high",
-                confidence="firm",
-                projected_delay_min=30,
-            )
-        ],
+    assert (
+        rs.diff(
+            expected,
+            [
+                rs.ProducedAlert(
+                    affected_flight_id="F1",
+                    risk_category="high",
+                    confidence="firm",
+                    projected_delay_min=30,
+                )
+            ],
+        ).kind
+        == "wrong_risk"
     )
-    assert v.kind == "wrong_risk"

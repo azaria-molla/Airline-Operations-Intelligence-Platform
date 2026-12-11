@@ -11,13 +11,14 @@ access goes through ``aoi.core`` tables; the module must not import from
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
 
 from aoi.core.mtt import MttTable
+from aoi.core.runs import AlertView, Confidence, RiskCategory
 from aoi.core.tables import alert_versions as alert_versions_t
 from aoi.core.tables import alerts as alerts_t
 from aoi.core.tables import dependencies as dependencies_t
@@ -30,39 +31,9 @@ ALERT_THRESHOLD_MIN = 15
 PROPAGATION_HORIZON = timedelta(hours=6)
 STALE_EVENT_THRESHOLD = timedelta(minutes=30)
 
-
-@dataclass(frozen=True)
-class EmittedAlert:
-    """The Alert Version a step produced, projected as plain JSON."""
-
-    alert_id: str
-    affected_flight_id: str
-    version: int
-    issued_at: datetime
-    triggering_event_id: str
-    projected_delay_min: int
-    projected_departure: datetime
-    risk_category: str
-    confidence: str
-    lead_time_min: int
-    dependency_summary: str
-    narrative: str
-
-    def to_json(self) -> dict[str, object]:
-        return {
-            "alert_id": self.alert_id,
-            "affected_flight_id": self.affected_flight_id,
-            "version": self.version,
-            "issued_at": self.issued_at.isoformat(),
-            "triggering_event_id": self.triggering_event_id,
-            "projected_delay_min": self.projected_delay_min,
-            "projected_departure": self.projected_departure.isoformat(),
-            "risk_category": self.risk_category,
-            "confidence": self.confidence,
-            "lead_time_min": self.lead_time_min,
-            "dependency_summary": self.dependency_summary,
-            "narrative": self.narrative,
-        }
+# The engine's emitted-alert record IS the core Alert Version DTO. One
+# shape crosses every seam — no engine-specific mirror.
+EmittedAlert = AlertView
 
 
 @dataclass(frozen=True)
@@ -113,7 +84,8 @@ def evaluate_run(
                 events_t.c.event_id == triggering_event_id,
             ),
         ).one()
-        projected = _walk_projected(flights, edges, mtt)
+        predecessor: dict[str, str] = {b: a for a, b in edges}
+        projected = _walk_projected(flights, predecessor, mtt)
         confidence = _confidence_for(event_time=event_row.event_time, applied_at=now_utc)
         new, updated = _emit_alerts(
             conn,
@@ -122,7 +94,7 @@ def evaluate_run(
             triggering_event_id=triggering_event_id,
             confidence=confidence,
             flights={f.flight_id: f for f in flights},
-            edges=edges,
+            predecessor=predecessor,
             projected=projected,
         )
     return EvaluationResult(new_alerts=new, updated_alerts=updated)
@@ -171,7 +143,7 @@ class _Projection:
 
 def _walk_projected(
     flights: list[_Flight],
-    edges: list[tuple[str, str]],
+    predecessor: dict[str, str],
     mtt: MttTable,
 ) -> dict[str, _Projection]:
     """Compute projected departure/arrival per flight via topological walk.
@@ -182,8 +154,6 @@ def _walk_projected(
     flights without a known inbound default to the scheduled times (or
     the known ``estimated_arrival`` if any).
     """
-    successor: dict[str, str] = dict(edges)
-    predecessor: dict[str, str] = {b: a for a, b in edges}
     by_id = {f.flight_id: f for f in flights}
     projections: dict[str, _Projection] = {}
 
@@ -218,19 +188,16 @@ def _walk_projected(
 
     for fid in by_id:
         project(fid)
-    # Reference `successor` so the type-checker sees it used; order was
-    # computed implicitly via recursion over predecessors.
-    _ = successor
     return projections
 
 
-def _confidence_for(*, event_time: datetime, applied_at: datetime) -> str:
+def _confidence_for(*, event_time: datetime, applied_at: datetime) -> Confidence:
     if applied_at - event_time > STALE_EVENT_THRESHOLD:
         return "tentative"
     return "firm"
 
 
-def _risk_category(projected_delay_min: int) -> str:
+def _risk_category(projected_delay_min: int) -> RiskCategory:
     if projected_delay_min >= 60:
         return "high"
     if projected_delay_min >= 30:
@@ -240,22 +207,14 @@ def _risk_category(projected_delay_min: int) -> str:
 
 def _dependency_summary(
     affected: _Flight,
-    flights: dict[str, _Flight],
-    edges: list[tuple[str, str]],
+    predecessor: dict[str, str],
 ) -> tuple[str, list[dict[str, str]]]:
     """Return a short human summary plus the structured dependency path."""
-    predecessor = {b: a for a, b in edges}
     path: list[dict[str, str]] = []
     cursor = affected.flight_id
     while cursor in predecessor:
         up = predecessor[cursor]
-        path.append(
-            {
-                "kind": "aircraft_rotation",
-                "from": up,
-                "to": cursor,
-            },
-        )
+        path.append({"kind": "aircraft_rotation", "from": up, "to": cursor})
         cursor = up
     if not path:
         return ("direct observation", [])
@@ -270,23 +229,25 @@ def _emit_alerts(
     run_id: str,
     now_utc: datetime,
     triggering_event_id: str,
-    confidence: str,
+    confidence: Confidence,
     flights: dict[str, _Flight],
-    edges: list[tuple[str, str]],
+    predecessor: dict[str, str],
     projected: dict[str, _Projection],
 ) -> tuple[list[EmittedAlert], list[EmittedAlert]]:
     new: list[EmittedAlert] = []
     updated: list[EmittedAlert] = []
     horizon = now_utc + PROPAGATION_HORIZON
-    # Load the current latest version per existing alert for this run so
-    # we can decide "new" vs "updated" and skip writes when nothing
-    # material changed.
+    # Load the current latest version per existing alert so we can
+    # distinguish new Alerts from follow-up Alert Versions on the same
+    # Alert. Glossary: "A new version is written whenever new Events
+    # change the risk picture" — a repeat event that leaves the delay on
+    # the same minute still produces a new Version with a new
+    # ``triggering_event_id``.
     current = conn.execute(
         select(
             alerts_t.c.alert_id,
             alerts_t.c.affected_flight_id,
             alert_versions_t.c.version,
-            alert_versions_t.c.projected_delay_min,
         )
         .select_from(
             alerts_t.join(
@@ -297,11 +258,11 @@ def _emit_alerts(
         )
         .where(alerts_t.c.run_id == run_id),
     ).all()
-    latest: dict[str, tuple[int, int]] = {}
+    latest_version: dict[str, int] = {}
     for r in current:
-        prev = latest.get(r.affected_flight_id)
-        if prev is None or r.version > prev[0]:
-            latest[r.affected_flight_id] = (r.version, r.projected_delay_min)
+        prev_version = latest_version.get(r.affected_flight_id)
+        if prev_version is None or r.version > prev_version:
+            latest_version[r.affected_flight_id] = r.version
 
     # Flights in deterministic order so successive ties sort predictably.
     for fid in sorted(projected):
@@ -313,13 +274,11 @@ def _emit_alerts(
         projected_delay_min = int(delta.total_seconds() // 60)
         if projected_delay_min < ALERT_THRESHOLD_MIN:
             continue
-        prev = latest.get(fid)
-        if prev is not None and prev[1] == projected_delay_min:
-            continue
-        next_version = (prev[0] + 1) if prev is not None else 1
+        prev_version = latest_version.get(fid)
+        next_version = (prev_version + 1) if prev_version is not None else 1
         alert_id = f"alert-{fid}"
         lead_time_min = max(0, int((f.scheduled_departure - now_utc).total_seconds() // 60))
-        summary, dep_path = _dependency_summary(f, flights, edges)
+        summary, dep_path = _dependency_summary(f, predecessor)
         narrative = (
             f"{f.iata_flight_number} {f.origin}→{f.destination} projected to depart "
             f"{projected_delay_min}m late ({summary})."
@@ -344,7 +303,7 @@ def _emit_alerts(
             emitted=emitted,
             dependency_path=dep_path,
         )
-        if prev is None:
+        if prev_version is None:
             new.append(emitted)
         else:
             updated.append(emitted)
@@ -385,13 +344,10 @@ def _persist_alert(
     )
 
 
-# `UTC` is re-exported intentionally so callers that only import the
-# engine for its clock constants don't need a second `datetime` import.
 __all__ = [
     "ALERT_THRESHOLD_MIN",
     "PROPAGATION_HORIZON",
     "STALE_EVENT_THRESHOLD",
-    "UTC",
     "EmittedAlert",
     "EvaluationResult",
     "evaluate_run",

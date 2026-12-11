@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -22,7 +23,7 @@ from aoi.core.scenario_store import (
     load_scenario,
 )
 from aoi.db import get_engine, ping
-from aoi.flight_risk.engine import EmittedAlert, evaluate_run
+from aoi.flight_risk.engine import evaluate_run
 from aoi.log import configure_logging, get_logger
 
 
@@ -65,11 +66,15 @@ class AlertVersionView(BaseModel):
     triggering_event_id: str
     projected_delay_min: int
     projected_departure: datetime
-    risk_category: str
-    confidence: str
+    risk_category: Literal["low", "medium", "high"]
+    confidence: Literal["firm", "tentative"]
     lead_time_min: int
     dependency_summary: str
     narrative: str
+
+    @classmethod
+    def from_core(cls, a: AlertView) -> "AlertVersionView":
+        return cls.model_validate(a, from_attributes=True)
 
 
 class RunStateResponse(BaseModel):
@@ -89,40 +94,6 @@ class StepResponse(BaseModel):
 class AlertsResponse(BaseModel):
     run_id: str
     alerts: list[AlertVersionView]
-
-
-def _alert_view_from_db(a: AlertView) -> AlertVersionView:
-    return AlertVersionView(
-        alert_id=a.alert_id,
-        affected_flight_id=a.affected_flight_id,
-        version=a.version,
-        issued_at=a.issued_at,
-        triggering_event_id=a.triggering_event_id,
-        projected_delay_min=a.projected_delay_min,
-        projected_departure=a.projected_departure,
-        risk_category=a.risk_category,
-        confidence=a.confidence,
-        lead_time_min=a.lead_time_min,
-        dependency_summary=a.dependency_summary,
-        narrative=a.narrative,
-    )
-
-
-def _alert_view_from_engine(a: EmittedAlert) -> AlertVersionView:
-    return AlertVersionView(
-        alert_id=a.alert_id,
-        affected_flight_id=a.affected_flight_id,
-        version=a.version,
-        issued_at=a.issued_at,
-        triggering_event_id=a.triggering_event_id,
-        projected_delay_min=a.projected_delay_min,
-        projected_departure=a.projected_departure,
-        risk_category=a.risk_category,
-        confidence=a.confidence,
-        lead_time_min=a.lead_time_min,
-        dependency_summary=a.dependency_summary,
-        narrative=a.narrative,
-    )
 
 
 @asynccontextmanager
@@ -195,7 +166,7 @@ def run_state(run_id: str) -> RunStateResponse:
             )
             for f in state.flights
         ],
-        alerts=[_alert_view_from_db(a) for a in state.alerts],
+        alerts=[AlertVersionView.from_core(a) for a in state.alerts],
     )
 
 
@@ -220,8 +191,8 @@ def run_step(run_id: str) -> StepResponse:
             triggering_event_id=result.event_consumed,
             now_utc=result.now_utc,
         )
-        new = [_alert_view_from_engine(a) for a in evaluation.new_alerts]
-        updated = [_alert_view_from_engine(a) for a in evaluation.updated_alerts]
+        new = [AlertVersionView.from_core(a) for a in evaluation.new_alerts]
+        updated = [AlertVersionView.from_core(a) for a in evaluation.updated_alerts]
     log.info(
         "step_applied",
         run_id=run_id,
@@ -243,5 +214,5 @@ def run_alerts(run_id: str) -> AlertsResponse:
         raise HTTPException(status_code=404, detail=f"unknown run_id {run_id}")
     return AlertsResponse(
         run_id=run_id,
-        alerts=[_alert_view_from_db(a) for a in alerts],
+        alerts=[AlertVersionView.from_core(a) for a in alerts],
     )

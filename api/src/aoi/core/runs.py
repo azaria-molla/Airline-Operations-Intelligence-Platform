@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import cast
+from typing import Literal, cast
 
 from pydantic_core import to_jsonable_python
 from sqlalchemy import BigInteger, func, insert, select, update
@@ -25,6 +25,9 @@ from aoi.core.tables import flight_states as flight_states_t
 from aoi.core.tables import flights as flights_t
 from aoi.core.tables import runs as runs_t
 from aoi.core.tables import state_snapshots as state_snapshots_t
+
+RiskCategory = Literal["low", "medium", "high"]
+Confidence = Literal["firm", "tentative"]
 
 
 @dataclass(frozen=True)
@@ -49,7 +52,12 @@ class FlightRow:
 
 @dataclass(frozen=True)
 class AlertView:
-    """A current Alert Version, flattened for API and UI consumption."""
+    """A current Alert Version, flattened for API and UI consumption.
+
+    Shared by the engine (``flight_risk.engine.EmittedAlert`` is an alias
+    for this type) and the ``/runs/{id}/state`` and ``/runs/{id}/alerts``
+    readers so one shape crosses every seam.
+    """
 
     alert_id: str
     affected_flight_id: str
@@ -58,8 +66,8 @@ class AlertView:
     triggering_event_id: str
     projected_delay_min: int
     projected_departure: datetime
-    risk_category: str
-    confidence: str
+    risk_category: RiskCategory
+    confidence: Confidence
     lead_time_min: int
     dependency_summary: str
     narrative: str
@@ -386,8 +394,8 @@ def _load_current_alerts(conn: Connection, run_id: str) -> list[AlertView]:
             triggering_event_id=r.triggering_event_id,
             projected_delay_min=r.projected_delay_min,
             projected_departure=r.projected_departure,
-            risk_category=r.risk_category,
-            confidence=r.confidence,
+            risk_category=cast(RiskCategory, r.risk_category),
+            confidence=cast(Confidence, r.confidence),
             lead_time_min=r.lead_time_min,
             dependency_summary=r.dependency_summary,
             narrative=r.narrative,
