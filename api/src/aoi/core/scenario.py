@@ -10,7 +10,7 @@ validate when later tickets wire up events, bags and expected alerts.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -24,6 +24,8 @@ from pydantic import (
     model_validator,
 )
 
+from aoi.core._time import to_utc as _to_utc
+
 IataAirport = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
 AircraftType = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{3,5}$")]
 FlightNumber = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{2,3}[0-9]{1,4}$")]
@@ -33,7 +35,13 @@ FlightId = Annotated[
     str,
     StringConstraints(pattern=r"^[A-Z0-9]{2,3}[0-9]{1,4}:\d{4}-\d{2}-\d{2}$", max_length=40),
 ]
-EventId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_\-]+:[A-Za-z0-9_\-:]+$")]
+# Length cap matches the events.event_id Postgres column (String(100)):
+# ScenarioName is up to 80 chars; adding ":evt-" plus a numeric sequence
+# must still fit, so the DB column and this cap allow a scenario-name
+# header plus any reasonable sequence suffix.
+EventId = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9_\-]+:[A-Za-z0-9_\-:]+$", max_length=100)
+]
 # Length cap matches the runs.scenario_name Postgres column (String(80)).
 ScenarioName = Annotated[
     str, StringConstraints(pattern=r"^[0-9]{2}[a-z]?-[a-z0-9\-]+$", max_length=80)
@@ -53,20 +61,6 @@ def _validate_iana_tz(value: str) -> str:
 
 
 IanaTimezone = Annotated[str, AfterValidator(_validate_iana_tz)]
-
-
-def _to_utc(value: datetime) -> datetime:
-    # All internal times UTC (parent spec). Reject naive datetimes so an
-    # offset-naive value cannot be compared against an offset-aware one at
-    # validation time and crash with TypeError. Guard astimezone against
-    # OverflowError so a far-boundary offset-aware value such as
-    # "0001-01-01T00:00:00+01:00" surfaces as a legible 400, not a 500.
-    if value.tzinfo is None:
-        raise ValueError("datetime must include a UTC offset (e.g. '...Z' or '+00:00')")
-    try:
-        return value.astimezone(UTC)
-    except OverflowError as exc:
-        raise ValueError(f"datetime out of range after UTC conversion: {exc}") from exc
 
 
 class _Strict(BaseModel):
@@ -147,6 +141,28 @@ class Event(_Strict):
     @classmethod
     def _normalize_times(cls, v: datetime) -> datetime:
         return _to_utc(v)
+
+    @model_validator(mode="after")
+    def _validate_payload_against_kind(self) -> Event:
+        # Validate the payload against its kind's schema when the kind is
+        # known to the engine. Kinds not yet implemented are accepted
+        # as-is so a scenario can carry them ahead of engine support.
+        from aoi.core.events import EventPayloadError, UnknownEventKind, parse_payload
+
+        # EstimatedArrivalRevised targets a specific flight; without a
+        # flight_id the engine has nothing to apply the revision to and
+        # the step would raise. Reject it at load time instead.
+        if self.kind == "EstimatedArrivalRevised" and self.flight_id is None:
+            raise ValueError(
+                f"event {self.event_id}: EstimatedArrivalRevised requires flight_id",
+            )
+        try:
+            parse_payload(self.kind, self.payload)
+        except UnknownEventKind:
+            return self
+        except EventPayloadError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
 
 
 class Bag(_Strict):

@@ -13,7 +13,21 @@ function formatInstant(iso: string): string {
   return iso.replace("T", " ").replace(/:\d\d(?:\.\d+)?Z?$/, "").slice(0, 16);
 }
 
+function arrivalDeltaMinutes(scheduledIso: string, estimatedIso: string): number {
+  // Both instants are UTC ISO-8601 from the API; Date.parse yields ms since
+  // epoch regardless of timezone offset, so the diff is timezone-safe.
+  return Math.round((Date.parse(estimatedIso) - Date.parse(scheduledIso)) / 60000);
+}
+
+function formatDelta(minutes: number): string {
+  if (minutes === 0) return "on time";
+  const sign = minutes > 0 ? "+" : "";
+  return `${sign}${minutes}m`;
+}
+
 function FlightRow({ f }: { f: FlightView }) {
+  const est = f.estimated_arrival;
+  const deltaCell = est ? formatDelta(arrivalDeltaMinutes(f.scheduled_arrival, est)) : "—";
   return (
     <tr>
       <td>{f.flight_id}</td>
@@ -21,6 +35,8 @@ function FlightRow({ f }: { f: FlightView }) {
       <td>{f.destination}</td>
       <td>{formatInstant(f.scheduled_departure)}</td>
       <td>{formatInstant(f.scheduled_arrival)}</td>
+      <td>{est ? formatInstant(est) : "—"}</td>
+      <td>{deltaCell}</td>
       <td>{f.tail}</td>
       <td>{f.aircraft_type}</td>
     </tr>
@@ -47,6 +63,8 @@ function FlightTable({ flights }: { flights: FlightView[] }) {
           <th style={{ padding: "0.4rem 0.5rem" }}>destination</th>
           <th style={{ padding: "0.4rem 0.5rem" }}>scheduled_departure</th>
           <th style={{ padding: "0.4rem 0.5rem" }}>scheduled_arrival</th>
+          <th style={{ padding: "0.4rem 0.5rem" }}>estimated_arrival</th>
+          <th style={{ padding: "0.4rem 0.5rem" }}>delta</th>
           <th style={{ padding: "0.4rem 0.5rem" }}>tail</th>
           <th style={{ padding: "0.4rem 0.5rem" }}>aircraft_type</th>
         </tr>
