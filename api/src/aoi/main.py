@@ -9,8 +9,10 @@ from aoi import __version__
 from aoi.config import settings
 from aoi.core.events import UnknownEventKind
 from aoi.core.runs import (
+    AlertView,
     UnknownRunError,
     create_run_from_scenario,
+    read_run_alerts,
     read_run_state,
     step_run,
 )
@@ -20,6 +22,7 @@ from aoi.core.scenario_store import (
     load_scenario,
 )
 from aoi.db import get_engine, ping
+from aoi.flight_risk.engine import EmittedAlert, evaluate_run
 from aoi.log import configure_logging, get_logger
 
 
@@ -54,18 +57,72 @@ class FlightView(BaseModel):
     estimated_arrival: datetime | None = None
 
 
+class AlertVersionView(BaseModel):
+    alert_id: str
+    affected_flight_id: str
+    version: int
+    issued_at: datetime
+    triggering_event_id: str
+    projected_delay_min: int
+    projected_departure: datetime
+    risk_category: str
+    confidence: str
+    lead_time_min: int
+    dependency_summary: str
+    narrative: str
+
+
 class RunStateResponse(BaseModel):
     run_id: str
     scenario_name: str
     clock_start_utc: datetime
     flights: list[FlightView]
-    alerts: list[dict[str, object]] = []
+    alerts: list[AlertVersionView] = []
 
 
 class StepResponse(BaseModel):
     event_consumed: str | None
-    new_alerts: list[dict[str, object]] = []
-    updated_alerts: list[dict[str, object]] = []
+    new_alerts: list[AlertVersionView] = []
+    updated_alerts: list[AlertVersionView] = []
+
+
+class AlertsResponse(BaseModel):
+    run_id: str
+    alerts: list[AlertVersionView]
+
+
+def _alert_view_from_db(a: AlertView) -> AlertVersionView:
+    return AlertVersionView(
+        alert_id=a.alert_id,
+        affected_flight_id=a.affected_flight_id,
+        version=a.version,
+        issued_at=a.issued_at,
+        triggering_event_id=a.triggering_event_id,
+        projected_delay_min=a.projected_delay_min,
+        projected_departure=a.projected_departure,
+        risk_category=a.risk_category,
+        confidence=a.confidence,
+        lead_time_min=a.lead_time_min,
+        dependency_summary=a.dependency_summary,
+        narrative=a.narrative,
+    )
+
+
+def _alert_view_from_engine(a: EmittedAlert) -> AlertVersionView:
+    return AlertVersionView(
+        alert_id=a.alert_id,
+        affected_flight_id=a.affected_flight_id,
+        version=a.version,
+        issued_at=a.issued_at,
+        triggering_event_id=a.triggering_event_id,
+        projected_delay_min=a.projected_delay_min,
+        projected_departure=a.projected_departure,
+        risk_category=a.risk_category,
+        confidence=a.confidence,
+        lead_time_min=a.lead_time_min,
+        dependency_summary=a.dependency_summary,
+        narrative=a.narrative,
+    )
 
 
 @asynccontextmanager
@@ -138,7 +195,7 @@ def run_state(run_id: str) -> RunStateResponse:
             )
             for f in state.flights
         ],
-        alerts=[],
+        alerts=[_alert_view_from_db(a) for a in state.alerts],
     )
 
 
@@ -154,9 +211,37 @@ def run_step(run_id: str) -> StepResponse:
         # only when an event of a kind the engine does not yet apply is
         # queued (future kinds carried for forward compatibility).
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    log.info("step_applied", run_id=run_id, event_consumed=result.event_consumed)
+    new: list[AlertVersionView] = []
+    updated: list[AlertVersionView] = []
+    if result.event_consumed is not None and result.now_utc is not None:
+        evaluation = evaluate_run(
+            get_engine(),
+            run_id=run_id,
+            triggering_event_id=result.event_consumed,
+            now_utc=result.now_utc,
+        )
+        new = [_alert_view_from_engine(a) for a in evaluation.new_alerts]
+        updated = [_alert_view_from_engine(a) for a in evaluation.updated_alerts]
+    log.info(
+        "step_applied",
+        run_id=run_id,
+        event_consumed=result.event_consumed,
+        new_alerts=len(new),
+        updated_alerts=len(updated),
+    )
     return StepResponse(
         event_consumed=result.event_consumed,
-        new_alerts=result.new_alerts,
-        updated_alerts=result.updated_alerts,
+        new_alerts=new,
+        updated_alerts=updated,
+    )
+
+
+@app.get("/runs/{run_id}/alerts", response_model=AlertsResponse)
+def run_alerts(run_id: str) -> AlertsResponse:
+    alerts = read_run_alerts(get_engine(), run_id)
+    if alerts is None:
+        raise HTTPException(status_code=404, detail=f"unknown run_id {run_id}")
+    return AlertsResponse(
+        run_id=run_id,
+        alerts=[_alert_view_from_db(a) for a in alerts],
     )

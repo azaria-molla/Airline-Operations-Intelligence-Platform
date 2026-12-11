@@ -1,5 +1,5 @@
 import { GET as runStateHandler } from "@/app/api/runs/[runId]/state/route";
-import type { FlightView, RunState } from "@/lib/api";
+import type { AlertVersion, FlightView, RunState } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -78,11 +78,81 @@ function FlightTable({ flights }: { flights: FlightView[] }) {
   );
 }
 
-function AlertsPanel() {
+function riskBadgeColor(risk: string): string {
+  if (risk === "high") return "#c04040";
+  if (risk === "medium") return "#c08040";
+  return "#8080c0";
+}
+
+function AlertRow({ a }: { a: AlertVersion }) {
+  const muted = a.confidence === "tentative";
+  return (
+    <tr style={muted ? { opacity: 0.65 } : undefined}>
+      <td>
+        <span
+          style={{
+            background: riskBadgeColor(a.risk_category),
+            color: "white",
+            padding: "0.1rem 0.5rem",
+            borderRadius: 4,
+            fontSize: "0.75rem",
+            textTransform: "uppercase",
+          }}
+        >
+          {a.risk_category}
+        </span>
+      </td>
+      <td>{a.affected_flight_id}</td>
+      <td>{a.projected_delay_min}m</td>
+      <td>{a.lead_time_min}m</td>
+      <td>{a.triggering_event_id}</td>
+      <td>{a.dependency_summary}</td>
+      <td>{a.confidence}</td>
+    </tr>
+  );
+}
+
+function AlertsPanel({ alerts }: { alerts: AlertVersion[] }) {
+  // Spec: sort by Lead Time ascending so most urgent (least minutes until
+  // scheduled_departure) are at the top. The API already returns the list
+  // sorted, but re-sort defensively in case a future handler re-orders.
+  const sorted = [...alerts].sort((a, b) => a.lead_time_min - b.lead_time_min);
+  if (sorted.length === 0) {
+    return (
+      <section style={{ marginTop: "2rem" }}>
+        <h2 style={{ fontSize: "1.15rem" }}>Alerts</h2>
+        <p style={{ opacity: 0.7 }}>No active alerts</p>
+      </section>
+    );
+  }
   return (
     <section style={{ marginTop: "2rem" }}>
       <h2 style={{ fontSize: "1.15rem" }}>Alerts</h2>
-      <p style={{ opacity: 0.7 }}>No active alerts</p>
+      <table
+        style={{
+          width: "100%",
+          borderCollapse: "collapse",
+          marginTop: "0.5rem",
+          fontSize: "0.9rem",
+        }}
+      >
+        <thead>
+          <tr style={{ textAlign: "left", borderBottom: "1px solid #334" }}>
+            <th style={{ padding: "0.4rem 0.5rem" }}>risk</th>
+            <th style={{ padding: "0.4rem 0.5rem" }}>affected_flight</th>
+            <th style={{ padding: "0.4rem 0.5rem" }}>projected_delay</th>
+            <th style={{ padding: "0.4rem 0.5rem" }}>lead_time</th>
+            <th style={{ padding: "0.4rem 0.5rem" }}>triggering_event</th>
+            <th style={{ padding: "0.4rem 0.5rem" }}>dependency</th>
+            <th style={{ padding: "0.4rem 0.5rem" }}>confidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((a) => (
+            <AlertRow key={a.alert_id} a={a} />
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }
@@ -132,7 +202,7 @@ export default async function OpsBoardPage({ searchParams }: OpsPageProps) {
             <h2 style={{ fontSize: "1.15rem" }}>Flights</h2>
             <FlightTable flights={result.state.flights} />
           </section>
-          <AlertsPanel />
+          <AlertsPanel alerts={result.state.alerts} />
         </>
       )}
     </main>

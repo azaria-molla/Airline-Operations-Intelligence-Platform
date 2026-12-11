@@ -13,9 +13,13 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
 
+from aoi.core.dependencies import derive_rotation_edges
 from aoi.core.events import UnknownEventKind, parse_payload
 from aoi.core.events.estimated_arrival_revised import EstimatedArrivalRevisedPayload
 from aoi.core.scenario import Scenario
+from aoi.core.tables import alert_versions as alert_versions_t
+from aoi.core.tables import alerts as alerts_t
+from aoi.core.tables import dependencies as dependencies_t
 from aoi.core.tables import events as events_t
 from aoi.core.tables import flight_states as flight_states_t
 from aoi.core.tables import flights as flights_t
@@ -44,20 +48,44 @@ class FlightRow:
 
 
 @dataclass(frozen=True)
+class AlertView:
+    """A current Alert Version, flattened for API and UI consumption."""
+
+    alert_id: str
+    affected_flight_id: str
+    version: int
+    issued_at: datetime
+    triggering_event_id: str
+    projected_delay_min: int
+    projected_departure: datetime
+    risk_category: str
+    confidence: str
+    lead_time_min: int
+    dependency_summary: str
+    narrative: str
+
+
+@dataclass(frozen=True)
 class RunState:
     run_id: str
     scenario_name: str
     clock_start_utc: datetime
     flights: list[FlightRow]
+    alerts: list[AlertView]
 
 
 @dataclass(frozen=True)
 class StepResult:
-    """Outcome of applying the next unapplied event, if any."""
+    """Outcome of applying the next unapplied event, if any.
+
+    ``event_consumed`` is ``None`` when the queue is empty. ``now_utc``
+    is the engine clock advanced to the applied event's ``received_at``
+    (meaningful only when an event was consumed) so downstream alert
+    evaluation does not have to re-read the event row.
+    """
 
     event_consumed: str | None
-    new_alerts: list[dict[str, object]]
-    updated_alerts: list[dict[str, object]]
+    now_utc: datetime | None
 
 
 class UnknownRunError(LookupError):
@@ -73,6 +101,8 @@ def create_run_from_scenario(engine: Engine, scenario: Scenario) -> LoadResult:
                 scenario_name=scenario.name,
                 clock_start_utc=scenario.clock.start_utc,
                 created_at=datetime.now(UTC),
+                mtt_default_min=scenario.mtt_defaults.minutes,
+                mtt_overrides=[o.model_dump(mode="json") for o in scenario.mtt_overrides],
             ),
         )
         if scenario.flights:
@@ -91,6 +121,20 @@ def create_run_from_scenario(engine: Engine, scenario: Scenario) -> LoadResult:
                         "aircraft_type": f.aircraft_type,
                     }
                     for f in scenario.flights
+                ],
+            )
+        edges = derive_rotation_edges(scenario.flights)
+        if edges:
+            conn.execute(
+                insert(dependencies_t),
+                [
+                    {
+                        "run_id": run_id,
+                        "kind": "aircraft_rotation",
+                        "from_flight_id": e.from_flight_id,
+                        "to_flight_id": e.to_flight_id,
+                    }
+                    for e in edges
                 ],
             )
         if scenario.events:
@@ -123,12 +167,25 @@ def read_run_state(engine: Engine, run_id: str) -> RunState | None:
         if run_row is None:
             return None
         flights_view = _load_flights_view(conn, run_id)
+        alerts_view = _load_current_alerts(conn, run_id)
     return RunState(
         run_id=run_row.run_id,
         scenario_name=run_row.scenario_name,
         clock_start_utc=run_row.clock_start_utc,
         flights=flights_view,
+        alerts=alerts_view,
     )
+
+
+def read_run_alerts(engine: Engine, run_id: str) -> list[AlertView] | None:
+    """Return the current Alert Version per Alert for ``run_id``, sorted by Lead Time."""
+    with engine.connect() as conn:
+        exists = conn.execute(
+            select(runs_t.c.run_id).where(runs_t.c.run_id == run_id)
+        ).one_or_none()
+        if exists is None:
+            return None
+        return _load_current_alerts(conn, run_id)
 
 
 def step_run(engine: Engine, run_id: str) -> StepResult:
@@ -157,7 +214,7 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
             .limit(1),
         ).one_or_none()
         if event_row is None:
-            return StepResult(event_consumed=None, new_alerts=[], updated_alerts=[])
+            return StepResult(event_consumed=None, now_utc=None)
 
         # Engine clock advances to the applied event's received_at so the
         # resulting flight_state and snapshot reflect the event's own
@@ -193,12 +250,7 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
             ),
         )
 
-    # Alerts arrive in a later ticket; the response shape is fixed now.
-    return StepResult(
-        event_consumed=event_row.event_id,
-        new_alerts=[],
-        updated_alerts=[],
-    )
+    return StepResult(event_consumed=event_row.event_id, now_utc=now_utc)
 
 
 def _apply_event(
@@ -287,6 +339,63 @@ def _load_flights_view(conn: Connection, run_id: str) -> list[FlightRow]:
         )
         for r in flight_rows
     ]
+
+
+def _load_current_alerts(conn: Connection, run_id: str) -> list[AlertView]:
+    """Return the latest Alert Version per Alert, sorted by Lead Time ascending.
+
+    "Current" is the version with the highest ``version`` number; T04 does
+    not yet model clearing. Lead-time ascending puts the most urgent
+    alerts first — least minutes between issue and the affected flight's
+    scheduled departure.
+    """
+    rows = conn.execute(
+        select(
+            alerts_t.c.alert_id,
+            alerts_t.c.affected_flight_id,
+            alert_versions_t.c.version,
+            alert_versions_t.c.issued_at,
+            alert_versions_t.c.triggering_event_id,
+            alert_versions_t.c.projected_delay_min,
+            alert_versions_t.c.projected_departure,
+            alert_versions_t.c.risk_category,
+            alert_versions_t.c.confidence,
+            alert_versions_t.c.lead_time_min,
+            alert_versions_t.c.dependency_summary,
+            alert_versions_t.c.narrative,
+        )
+        .select_from(
+            alerts_t.join(
+                alert_versions_t,
+                (alerts_t.c.alert_id == alert_versions_t.c.alert_id)
+                & (alerts_t.c.run_id == alert_versions_t.c.run_id),
+            )
+        )
+        .where(alerts_t.c.run_id == run_id)
+        .order_by(alerts_t.c.alert_id, alert_versions_t.c.version.desc()),
+    ).all()
+    latest_by_alert: dict[str, AlertView] = {}
+    for r in rows:
+        if r.alert_id in latest_by_alert:
+            continue
+        latest_by_alert[r.alert_id] = AlertView(
+            alert_id=r.alert_id,
+            affected_flight_id=r.affected_flight_id,
+            version=r.version,
+            issued_at=r.issued_at,
+            triggering_event_id=r.triggering_event_id,
+            projected_delay_min=r.projected_delay_min,
+            projected_departure=r.projected_departure,
+            risk_category=r.risk_category,
+            confidence=r.confidence,
+            lead_time_min=r.lead_time_min,
+            dependency_summary=r.dependency_summary,
+            narrative=r.narrative,
+        )
+    return sorted(
+        latest_by_alert.values(),
+        key=lambda a: (a.lead_time_min, a.affected_flight_id),
+    )
 
 
 def _payload_for_persist(kind: str, raw: dict[str, object]) -> dict[str, object]:
