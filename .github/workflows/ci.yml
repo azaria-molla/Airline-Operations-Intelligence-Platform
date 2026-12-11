@@ -11,6 +11,22 @@ jobs:
     defaults:
       run:
         working-directory: api
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: aoi
+          POSTGRES_PASSWORD: aoi
+          POSTGRES_DB: aoi
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aoi -d aoi"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    env:
+      AOI_DATABASE_URL: postgresql+psycopg://aoi:aoi@localhost:5432/aoi
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -23,6 +39,11 @@ jobs:
       - run: ruff format --check .
       - run: mypy --strict src
       - run: lint-imports
+      # Apply migrations against the Postgres service, then verify that
+      # `core/tables.py` matches: alembic check compares the metadata to the
+      # live schema and exits non-zero on any difference.
+      - run: alembic upgrade head
+      - run: alembic check
       - run: pytest -q
 
   web:
@@ -47,3 +68,28 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
+
+  api-types:
+    # Drift check: regenerate `web/lib/api-types.ts` from FastAPI's OpenAPI
+    # schema and fail if the committed file differs. Needs both toolchains.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: api/pyproject.toml
+      - run: pip install -e './api[dev]'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: make api-types
+      - run: git diff --exit-code -- web/lib/api-types.ts

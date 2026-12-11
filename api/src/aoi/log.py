@@ -22,7 +22,7 @@ def configure_logging() -> None:
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
         cache_logger_on_first_use=True,
     )
-    structlog.contextvars.bind_contextvars(run_id=settings.run_id)
+    structlog.contextvars.bind_contextvars(deployment=settings.deployment)
 
 
 def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
