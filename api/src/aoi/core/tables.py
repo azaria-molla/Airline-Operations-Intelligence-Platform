@@ -41,6 +41,7 @@ flights = Table(
     Column("scheduled_arrival", DateTime(timezone=True), nullable=False),
     Column("tail", String(10), nullable=False),
     Column("aircraft_type", String(5), nullable=False),
+    Column("drift_demo", String(8), nullable=True),
     PrimaryKeyConstraint("run_id", "flight_id", name="pk_flights"),
     ForeignKeyConstraint(["run_id"], ["runs.run_id"], name="fk_flights_run", ondelete="CASCADE"),
     Index("ix_flights_run_id", "run_id"),
