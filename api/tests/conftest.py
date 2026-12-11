@@ -21,6 +21,7 @@ from sqlalchemy.engine import Engine
 from aoi import db as db_module
 from aoi import main as main_module
 from aoi.config import settings
+from aoi.core.tables import metadata
 
 _API_ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,19 +37,19 @@ def _alembic_config(url: str) -> Config:
 def postgres_engine() -> Iterator[Engine]:
     """Session-wide engine with the schema built by ``alembic upgrade head``."""
     url = settings.database_url
-    if not url.startswith(("postgresql+psycopg", "postgresql://", "postgresql+")):
+    if not url.startswith("postgresql"):
         pytest.fail(
             f"Integration tests require a Postgres AOI_DATABASE_URL; got {url!r}. "
             "Start one with `docker compose up db` and export "
             "AOI_DATABASE_URL=postgresql+psycopg://aoi:aoi@localhost:5432/aoi.",
         )
     eng = create_engine(url, future=True)
-    # Reset from any prior run so `alembic upgrade head` starts clean and the
-    # metadata comparison in `alembic check` is unambiguous.
+    # Reset the whole `public` schema so `alembic upgrade head` starts clean
+    # regardless of what any earlier run left behind (future tables added to
+    # `core/tables.py` and their migrations are covered automatically).
     with eng.begin() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS flights CASCADE"))
-        conn.execute(text("DROP TABLE IF EXISTS runs CASCADE"))
-        conn.execute(text("DROP TABLE IF EXISTS alembic_version CASCADE"))
+        conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
     command.upgrade(_alembic_config(url), "head")
     try:
         yield eng
@@ -57,27 +58,27 @@ def postgres_engine() -> Iterator[Engine]:
 
 
 @pytest.fixture
-def engine(postgres_engine: Engine) -> Iterator[Engine]:
+def engine(postgres_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     """Per-test engine with run/flight data cleared.
 
-    The lru_cache on ``aoi.db.get_engine`` is cleared and the API's
-    ``get_engine`` symbols are rebound to this engine so endpoints under
-    test share the fixture's connection pool.
+    Routes read the engine via ``aoi.db.get_engine`` (imported at module
+    load into ``aoi.main``), so the fixture rebinds the symbol on both
+    modules via ``monkeypatch`` — auto-reverted after the test, typed, no
+    ``# type: ignore`` needed.
     """
+    # Truncate everything the migrations created, keeping `alembic_version`.
+    # Iterating `metadata.sorted_tables` in reverse honours FK order and
+    # keeps new tables covered without a new `TRUNCATE` list here.
+    table_names = ", ".join(t.name for t in reversed(metadata.sorted_tables))
     with postgres_engine.begin() as conn:
-        conn.execute(text("TRUNCATE flights, runs RESTART IDENTITY CASCADE"))
+        conn.execute(text(f"TRUNCATE {table_names} RESTART IDENTITY CASCADE"))
 
     def _stub() -> Engine:
         return postgres_engine
 
+    # Clear once up front so the original `get_engine`'s lru_cache can't
+    # hand out a stale engine from an earlier test session.
     db_module.get_engine.cache_clear()
-    db_original = db_module.get_engine
-    main_original = main_module.get_engine
-    db_module.get_engine = _stub  # type: ignore[assignment]
-    main_module.get_engine = _stub  # type: ignore[assignment]
-    try:
-        yield postgres_engine
-    finally:
-        db_module.get_engine = db_original  # type: ignore[assignment]
-        main_module.get_engine = main_original  # type: ignore[assignment]
-        db_module.get_engine.cache_clear()
+    monkeypatch.setattr(db_module, "get_engine", _stub)
+    monkeypatch.setattr(main_module, "get_engine", _stub)
+    yield postgres_engine

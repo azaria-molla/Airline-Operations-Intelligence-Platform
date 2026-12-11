@@ -1,10 +1,15 @@
 .PHONY: check api-check web-check api-types up down reset logs fmt
 
+# Intermediate JSON the Python exporter writes and the TS generator reads.
+# Kept in one place so the two call sites can't drift.
+OPENAPI_JSON := $(abspath api/build/openapi.json)
+
 check: api-check web-check
 
 api-types:
-	cd api && python3 scripts/export_openapi.py > /tmp/aoi-openapi.json
-	cd web && pnpm run gen:api-types
+	mkdir -p $(dir $(OPENAPI_JSON))
+	cd api && python3 scripts/export_openapi.py > $(OPENAPI_JSON)
+	cd web && pnpm exec openapi-typescript $(OPENAPI_JSON) -o lib/api-types.ts
 
 api-check:
 	cd api && ruff check . \
