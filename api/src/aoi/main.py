@@ -23,7 +23,7 @@ from aoi.core.scenario_store import (
     load_scenario,
 )
 from aoi.db import get_engine, ping
-from aoi.flight_risk.engine import evaluate_run_in_conn
+from aoi.flight_risk.engine import compute_projections, evaluate_run_in_conn
 from aoi.log import configure_logging, get_logger
 
 
@@ -180,6 +180,12 @@ def run_step(run_id: str) -> StepResponse:
     updated: list[AlertVersionView] = []
     try:
         with get_engine().begin() as conn:
+            # Baseline projection per flight BEFORE the next event is
+            # applied; evaluate_run uses this to emit an Alert Version
+            # only for flights the event itself moved. step_run_in_conn
+            # takes a per-run lock, so this read is ordered with the
+            # subsequent apply.
+            prior_projections = compute_projections(conn, run_id)
             result = step_run_in_conn(conn, run_id)
             if result.event_consumed is not None and result.now_utc is not None:
                 evaluation = evaluate_run_in_conn(
@@ -187,6 +193,7 @@ def run_step(run_id: str) -> StepResponse:
                     run_id=run_id,
                     triggering_event_id=result.event_consumed,
                     now_utc=result.now_utc,
+                    prior_projections=prior_projections,
                 )
                 new = [AlertVersionView.from_core(a) for a in evaluation.new_alerts]
                 updated = [AlertVersionView.from_core(a) for a in evaluation.updated_alerts]

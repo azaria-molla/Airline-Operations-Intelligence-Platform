@@ -214,8 +214,15 @@ def step_run_in_conn(conn: Connection, run_id: str) -> StepResult:
     Lets an outer caller apply the event and run alert evaluation in one
     atomic commit so a failed evaluation does not leave the event
     consumed with no alerts written for it.
+
+    Serializes concurrent steps on the same run by taking a row-level
+    lock on the run; two simultaneous POSTs would otherwise select the
+    same pending event and the second commit would hit the snapshot
+    primary key on ``(run_id, after_event_id)``.
     """
-    run_row = conn.execute(select(runs_t).where(runs_t.c.run_id == run_id)).one_or_none()
+    run_row = conn.execute(
+        select(runs_t).where(runs_t.c.run_id == run_id).with_for_update(),
+    ).one_or_none()
     if run_row is None:
         raise UnknownRunError(f"unknown run_id {run_id}")
 

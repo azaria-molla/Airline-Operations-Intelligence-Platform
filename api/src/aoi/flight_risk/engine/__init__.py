@@ -61,6 +61,7 @@ def evaluate_run(
     run_id: str,
     triggering_event_id: str,
     now_utc: datetime,
+    prior_projections: dict[str, datetime] | None = None,
 ) -> EvaluationResult:
     """Re-evaluate alerts for ``run_id`` after an event application.
 
@@ -76,7 +77,35 @@ def evaluate_run(
             run_id=run_id,
             triggering_event_id=triggering_event_id,
             now_utc=now_utc,
+            prior_projections=prior_projections,
         )
+
+
+def compute_projections(conn: Connection, run_id: str) -> dict[str, datetime]:
+    """Projected departure per flight using the committed state of ``run_id``.
+
+    Call this before applying a step to capture a baseline: the returned
+    mapping is the projection the engine would see if the next event were
+    not applied. The step endpoint diffs this against the post-apply
+    projection so an unrelated or no-op event cannot be stamped as the
+    trigger of an alert whose projection it did not move.
+    """
+    run_row = conn.execute(
+        select(runs_t).where(runs_t.c.run_id == run_id),
+    ).one_or_none()
+    if run_row is None:
+        # Let the caller surface the unknown-run error via step_run_in_conn
+        # which runs under the same transaction; baseline is irrelevant.
+        return {}
+    mtt = MttTable.from_overrides(
+        default_min=run_row.mtt_default_min,
+        overrides=run_row.mtt_overrides,
+    )
+    flights = _load_flights(conn, run_id)
+    edges = _load_edges(conn, run_id)
+    predecessor: dict[str, str] = {b: a for a, b in edges}
+    projected = _walk_projected(flights, predecessor, mtt)
+    return {fid: p.projected_departure for fid, p in projected.items()}
 
 
 def evaluate_run_in_conn(
@@ -85,6 +114,7 @@ def evaluate_run_in_conn(
     run_id: str,
     triggering_event_id: str,
     now_utc: datetime,
+    prior_projections: dict[str, datetime] | None = None,
 ) -> EvaluationResult:
     """Variant of :func:`evaluate_run` that reuses an existing transaction.
 
@@ -118,6 +148,7 @@ def evaluate_run_in_conn(
         flights={f.flight_id: f for f in flights},
         predecessor=predecessor,
         projected=projected,
+        prior_projections=prior_projections,
     )
     return EvaluationResult(new_alerts=new, updated_alerts=updated)
 
@@ -255,6 +286,7 @@ def _emit_alerts(
     flights: dict[str, _Flight],
     predecessor: dict[str, str],
     projected: dict[str, _Projection],
+    prior_projections: dict[str, datetime] | None,
 ) -> tuple[list[EmittedAlert], list[EmittedAlert]]:
     new: list[EmittedAlert] = []
     updated: list[EmittedAlert] = []
@@ -262,10 +294,13 @@ def _emit_alerts(
     # Load the current latest version per existing alert so we can
     # distinguish new Alerts from follow-up Alert Versions on the same
     # Alert. Glossary: "A new version is written whenever new Events
-    # change the risk picture for the affected Flight" — so we also pull
-    # the previous ``projected_departure`` and only emit a new Version
-    # when this event actually moves that minute, to avoid an unrelated
-    # event re-stamping an alert with a new trigger and confidence.
+    # change the risk picture for the affected Flight" — so we only emit
+    # a new Version when this event actually moved the flight's
+    # projection. When the caller supplied ``prior_projections`` (the
+    # pre-apply baseline captured by the step endpoint) we compare
+    # step-over-step; else we fall back to the latest emitted version's
+    # projected_departure so a bare ``evaluate_run`` still suppresses
+    # repeat emissions from an unchanged risk picture.
     current = conn.execute(
         select(
             alerts_t.c.alert_id,
@@ -305,10 +340,17 @@ def _emit_alerts(
         if projected_delay_min < ALERT_THRESHOLD_MIN:
             continue
         prev_version = latest_version.get(fid)
-        # Suppress a re-emission when this event did not change the risk
-        # picture for this flight: same projected_departure as the
-        # previous Version means an unrelated event flowed through.
-        if prev_version is not None and latest_projected.get(fid) == p.projected_departure:
+        # Suppress emission when this event did not change the risk
+        # picture for this flight. The step endpoint passes a pre-apply
+        # baseline so a first alert is only emitted when the event
+        # itself moved the projection — otherwise an unrelated event
+        # that happens to pull the flight into the forward horizon
+        # would get stamped as the trigger with its own confidence.
+        if prior_projections is not None:
+            baseline = prior_projections.get(fid, f.scheduled_departure)
+            if baseline == p.projected_departure:
+                continue
+        elif prev_version is not None and latest_projected.get(fid) == p.projected_departure:
             continue
         next_version = (prev_version + 1) if prev_version is not None else 1
         alert_id = f"alert-{fid}"
@@ -385,6 +427,7 @@ __all__ = [
     "STALE_EVENT_THRESHOLD",
     "EmittedAlert",
     "EvaluationResult",
+    "compute_projections",
     "evaluate_run",
     "evaluate_run_in_conn",
 ]
