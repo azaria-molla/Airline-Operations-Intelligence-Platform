@@ -7,9 +7,9 @@ OPENAPI_JSON := $(abspath api/build/openapi.json)
 check: api-check web-check
 
 api-types:
-	mkdir -p $(dir $(OPENAPI_JSON))
-	cd api && python3 scripts/export_openapi.py > $(OPENAPI_JSON)
-	cd web && pnpm exec openapi-typescript $(OPENAPI_JSON) -o lib/api-types.ts
+	mkdir -p "$$(dirname '$(OPENAPI_JSON)')"
+	cd api && python3 scripts/export_openapi.py > '$(OPENAPI_JSON)'
+	cd web && pnpm exec openapi-typescript '$(OPENAPI_JSON)' -o lib/api-types.ts
 
 api-check:
 	cd api && ruff check . \

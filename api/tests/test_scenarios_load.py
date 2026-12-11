@@ -1,9 +1,10 @@
 """Integration test for POST /scenarios/load + GET /runs/{id}/state.
 
 Runs against the real Postgres schema produced by ``alembic upgrade head``
-(see ``conftest.py``); Postgres-specific behaviour (timezone-aware
-``DateTime``, ``ON DELETE CASCADE``, ``server_default=now()``) is exercised
-on every run.
+(see ``conftest.py``), so Postgres-specific types used on the write path —
+timezone-aware ``DateTime`` and ``server_default=now()`` — are exercised
+on every run. ``ON DELETE CASCADE`` is declared in the schema but not
+asserted here; the per-test ``TRUNCATE ... CASCADE`` only resets state.
 """
 
 from __future__ import annotations

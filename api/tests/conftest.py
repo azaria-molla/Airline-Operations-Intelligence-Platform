@@ -1,10 +1,11 @@
 """Shared pytest fixtures for integration tests.
 
-Integration tests run against the real Postgres pointed at by
-``AOI_DATABASE_URL`` (set in CI to the ``postgres`` service container, and
-locally served by ``docker compose up db``). The schema is produced by
-``alembic upgrade head``, not ``metadata.create_all``, so the migrations
-themselves are exercised on every CI run.
+Integration tests run against an ephemeral ``*_test`` database derived from
+``AOI_DATABASE_URL``. The fixture connects to the server's ``postgres``
+maintenance database, drops+creates the sibling test DB, then applies
+``alembic upgrade head`` there. This keeps the demo/Compose database
+pointed at by ``AOI_DATABASE_URL`` untouched — running ``make check``
+locally cannot destroy Replay data.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.engine.url import make_url
 
 from aoi import db as db_module
 from aoi import main as main_module
@@ -26,35 +28,64 @@ from aoi.core.tables import metadata
 _API_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _alembic_config(url: str) -> Config:
+def _alembic_config() -> Config:
     cfg = Config(str(_API_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(_API_ROOT / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
     return cfg
 
 
 @pytest.fixture(scope="session")
-def postgres_engine() -> Iterator[Engine]:
-    """Session-wide engine with the schema built by ``alembic upgrade head``."""
-    url = settings.database_url
-    if not url.startswith("postgresql"):
+def postgres_engine(
+    pytestconfig: pytest.Config,
+) -> Iterator[Engine]:
+    """Session-wide engine against an ephemeral ``*_test`` sibling database.
+
+    Derives the test DB name from the configured ``AOI_DATABASE_URL``
+    (e.g. ``aoi`` → ``aoi_test``), DROPs+CREATEs it via the server's
+    ``postgres`` maintenance DB, then applies ``alembic upgrade head``.
+    """
+    configured = make_url(settings.database_url)
+    if not configured.drivername.startswith("postgresql"):
         pytest.fail(
-            f"Integration tests require a Postgres AOI_DATABASE_URL; got {url!r}. "
-            "Start one with `docker compose up db` and export "
-            "AOI_DATABASE_URL=postgresql+psycopg://aoi:aoi@localhost:5432/aoi.",
+            "Integration tests require a Postgres AOI_DATABASE_URL; got "
+            f"{settings.database_url!r}. Start one with `docker compose up db` "
+            "and export AOI_DATABASE_URL=postgresql+psycopg://aoi:aoi@localhost:5432/aoi.",
         )
-    eng = create_engine(url, future=True)
-    # Reset the whole `public` schema so `alembic upgrade head` starts clean
-    # regardless of what any earlier run left behind (future tables added to
-    # `core/tables.py` and their migrations are covered automatically).
-    with eng.begin() as conn:
-        conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
-        conn.execute(text("CREATE SCHEMA public"))
-    command.upgrade(_alembic_config(url), "head")
+    if not configured.database:
+        pytest.fail("AOI_DATABASE_URL must include a database name.")
+
+    test_db_name = f"{configured.database}_test"
+    test_url = configured.set(database=test_db_name)
+    admin_url = configured.set(database="postgres")
+
+    admin_engine = create_engine(admin_url, future=True, isolation_level="AUTOCOMMIT")
+    try:
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{test_db_name}" WITH (FORCE)'))
+            conn.execute(text(f'CREATE DATABASE "{test_db_name}"'))
+    finally:
+        admin_engine.dispose()
+
+    # Point application code at the ephemeral DB for the duration of the session.
+    mp = pytest.MonkeyPatch()
+    mp.setattr(settings, "database_url", test_url.render_as_string(hide_password=False))
+
+    cfg = _alembic_config()
+    cfg.set_main_option("sqlalchemy.url", settings.database_url)
+    command.upgrade(cfg, "head")
+
+    eng = create_engine(settings.database_url, future=True)
     try:
         yield eng
     finally:
         eng.dispose()
+        mp.undo()
+        admin_engine = create_engine(admin_url, future=True, isolation_level="AUTOCOMMIT")
+        try:
+            with admin_engine.connect() as conn:
+                conn.execute(text(f'DROP DATABASE IF EXISTS "{test_db_name}" WITH (FORCE)'))
+        finally:
+            admin_engine.dispose()
 
 
 @pytest.fixture
