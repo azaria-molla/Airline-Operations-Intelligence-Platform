@@ -59,7 +59,6 @@ def upgrade() -> None:
         "flight_states",
         sa.Column("run_id", sa.String(length=64), nullable=False),
         sa.Column("flight_id", sa.String(length=40), nullable=False),
-        sa.Column("estimated_departure", sa.DateTime(timezone=True), nullable=True),
         sa.Column("estimated_arrival", sa.DateTime(timezone=True), nullable=True),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint("run_id", "flight_id", name="pk_flight_states"),

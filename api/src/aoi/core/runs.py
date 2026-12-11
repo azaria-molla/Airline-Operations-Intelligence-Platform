@@ -5,12 +5,13 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import cast
 
 from sqlalchemy import insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
 
-from aoi.core.events import parse_payload
+from aoi.core.events import UnknownEventKind, parse_payload
 from aoi.core.events.estimated_arrival_revised import EstimatedArrivalRevisedPayload
 from aoi.core.scenario import Scenario
 from aoi.core.tables import events as events_t
@@ -119,54 +120,28 @@ def read_run_state(engine: Engine, run_id: str) -> RunState | None:
         run_row = conn.execute(select(runs_t).where(runs_t.c.run_id == run_id)).one_or_none()
         if run_row is None:
             return None
-        flight_rows = conn.execute(
-            select(flights_t)
-            .where(flights_t.c.run_id == run_id)
-            .order_by(flights_t.c.scheduled_departure, flights_t.c.flight_id),
-        ).all()
-        state_rows = conn.execute(
-            select(flight_states_t).where(flight_states_t.c.run_id == run_id),
-        ).all()
-    estimated_by_flight: dict[str, datetime | None] = {
-        r.flight_id: r.estimated_arrival for r in state_rows
-    }
+        flights_view = _load_flights_view(conn, run_id)
     return RunState(
         run_id=run_row.run_id,
         scenario_name=run_row.scenario_name,
         clock_start_utc=run_row.clock_start_utc,
-        flights=[
-            FlightRow(
-                flight_id=r.flight_id,
-                iata_flight_number=r.iata_flight_number,
-                origin=r.origin,
-                destination=r.destination,
-                scheduled_departure=r.scheduled_departure,
-                scheduled_arrival=r.scheduled_arrival,
-                tail=r.tail,
-                aircraft_type=r.aircraft_type,
-                estimated_arrival=estimated_by_flight.get(r.flight_id),
-            )
-            for r in flight_rows
-        ],
+        flights=flights_view,
     )
 
 
 def step_run(engine: Engine, run_id: str) -> StepResult:
     """Apply the next unapplied event for ``run_id``.
 
-    Events are consumed in strict ``received_at`` ascending order, with
-    ``event_id`` as a deterministic tie-breaker. Writes the updated
-    flight state and a full JSON snapshot of the run atomically; returns
-    ``event_consumed=None`` if the queue is empty.
+    Events are consumed in ``received_at`` ascending order with
+    ``event_id`` as a deterministic tie-breaker on equal timestamps.
+    Writes the updated flight state and a full JSON snapshot of the run
+    atomically; returns ``event_consumed=None`` if the queue is empty.
     """
     with engine.begin() as conn:
         run_row = conn.execute(select(runs_t).where(runs_t.c.run_id == run_id)).one_or_none()
         if run_row is None:
             raise UnknownRunError(f"unknown run_id {run_id}")
 
-        # SELECT ... FOR UPDATE SKIP LOCKED is not needed at demo scale;
-        # a plain SELECT under the enclosing transaction is enough and
-        # keeps the code portable for future replay tools.
         event_row = conn.execute(
             select(events_t)
             .where(events_t.c.run_id == run_id, events_t.c.applied_at.is_(None))
@@ -177,7 +152,15 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
             return StepResult(event_consumed=None, new_alerts=[], updated_alerts=[])
 
         now = datetime.now(UTC)
-        _apply_event(conn, run_id, event_row, now)
+        _apply_event(
+            conn,
+            run_id=run_id,
+            event_id=event_row.event_id,
+            kind=event_row.kind,
+            flight_id=event_row.flight_id,
+            payload=event_row.payload,
+            now=now,
+        )
 
         conn.execute(
             update(events_t)
@@ -188,12 +171,12 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
             .values(applied_at=now),
         )
 
-        snapshot = _build_snapshot(conn, run_id)
+        flights_view = _load_flights_view(conn, run_id)
         conn.execute(
             insert(state_snapshots_t).values(
                 run_id=run_id,
                 after_event_id=event_row.event_id,
-                state=snapshot,
+                state=_snapshot_from_flights(flights_view),
                 created_at=now,
             ),
         )
@@ -208,31 +191,39 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
 
 def _apply_event(
     conn: Connection,
+    *,
     run_id: str,
-    event_row: Any,
+    event_id: str,
+    kind: str,
+    flight_id: str | None,
+    payload: dict[str, object],
     now: datetime,
 ) -> None:
-    """Dispatch on ``kind`` and write to ``flight_states``."""
-    if event_row.kind == "EstimatedArrivalRevised":
-        if event_row.flight_id is None:
+    """Dispatch on ``kind`` and write to ``flight_states``.
+
+    Raises :class:`UnknownEventKind` if the engine does not yet implement
+    the kind so the HTTP layer can surface it uniformly.
+    """
+    if kind == "EstimatedArrivalRevised":
+        if flight_id is None:
             raise ValueError(
-                f"event {event_row.event_id}: EstimatedArrivalRevised requires flight_id",
+                f"event {event_id}: EstimatedArrivalRevised requires flight_id",
             )
-        payload = cast(
+        typed = cast(
             EstimatedArrivalRevisedPayload,
-            parse_payload(event_row.kind, event_row.payload),
+            parse_payload(kind, payload),
         )
         _upsert_flight_state(
             conn,
             run_id=run_id,
-            flight_id=event_row.flight_id,
-            estimated_arrival=payload.estimated_arrival,
+            flight_id=flight_id,
+            estimated_arrival=typed.estimated_arrival,
             updated_at=now,
         )
         return
     # Other kinds are declared in the scenario schema but not yet
     # implemented by the engine; T03 only applies EstimatedArrivalRevised.
-    raise NotImplementedError(f"engine does not yet apply event kind {event_row.kind!r}")
+    raise UnknownEventKind(f"engine does not yet apply event kind {kind!r}")
 
 
 def _upsert_flight_state(
@@ -243,8 +234,6 @@ def _upsert_flight_state(
     estimated_arrival: datetime,
     updated_at: datetime,
 ) -> None:
-    from sqlalchemy.dialects.postgresql import insert as pg_insert
-
     stmt = pg_insert(flight_states_t).values(
         run_id=run_id,
         flight_id=flight_id,
@@ -261,8 +250,8 @@ def _upsert_flight_state(
     conn.execute(stmt)
 
 
-def _build_snapshot(conn: Connection, run_id: str) -> dict[str, object]:
-    """Serialize the run's current flight list + estimated state as JSON."""
+def _load_flights_view(conn: Connection, run_id: str) -> list[FlightRow]:
+    """Join ``flights`` with ``flight_states`` for one run, ordered."""
     flight_rows = conn.execute(
         select(flights_t)
         .where(flights_t.c.run_id == run_id)
@@ -272,23 +261,39 @@ def _build_snapshot(conn: Connection, run_id: str) -> dict[str, object]:
         select(flight_states_t).where(flight_states_t.c.run_id == run_id),
     ).all()
     est_by_flight = {r.flight_id: r.estimated_arrival for r in state_rows}
+    return [
+        FlightRow(
+            flight_id=r.flight_id,
+            iata_flight_number=r.iata_flight_number,
+            origin=r.origin,
+            destination=r.destination,
+            scheduled_departure=r.scheduled_departure,
+            scheduled_arrival=r.scheduled_arrival,
+            tail=r.tail,
+            aircraft_type=r.aircraft_type,
+            estimated_arrival=est_by_flight.get(r.flight_id),
+        )
+        for r in flight_rows
+    ]
+
+
+def _snapshot_from_flights(flights: list[FlightRow]) -> dict[str, object]:
+    """Serialize a flights-view list as the JSON state snapshot."""
     return {
         "flights": [
             {
-                "flight_id": r.flight_id,
-                "iata_flight_number": r.iata_flight_number,
-                "origin": r.origin,
-                "destination": r.destination,
-                "scheduled_departure": r.scheduled_departure.isoformat(),
-                "scheduled_arrival": r.scheduled_arrival.isoformat(),
-                "tail": r.tail,
-                "aircraft_type": r.aircraft_type,
+                "flight_id": f.flight_id,
+                "iata_flight_number": f.iata_flight_number,
+                "origin": f.origin,
+                "destination": f.destination,
+                "scheduled_departure": f.scheduled_departure.isoformat(),
+                "scheduled_arrival": f.scheduled_arrival.isoformat(),
+                "tail": f.tail,
+                "aircraft_type": f.aircraft_type,
                 "estimated_arrival": (
-                    est_by_flight[r.flight_id].isoformat()
-                    if est_by_flight.get(r.flight_id) is not None
-                    else None
+                    f.estimated_arrival.isoformat() if f.estimated_arrival is not None else None
                 ),
             }
-            for r in flight_rows
+            for f in flights
         ],
     }

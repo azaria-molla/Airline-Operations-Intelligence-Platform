@@ -17,6 +17,15 @@ class EventPayloadError(ValueError):
     """Raised when an event's raw payload fails schema validation."""
 
 
+class UnknownEventKind(EventPayloadError):
+    """Raised when ``kind`` has no registered payload schema.
+
+    Separate subclass so callers can distinguish "kind the engine does
+    not know yet" from "payload is malformed" without matching against
+    exception message strings.
+    """
+
+
 class EstimatedArrivalRevisedPayload(BaseModel):
     """The one field this kind carries: the revised arrival instant."""
 
@@ -48,7 +57,7 @@ def parse_payload(kind: str, raw: dict[str, object]) -> BaseModel:
     """
     model = _PAYLOAD_TYPES.get(kind)
     if model is None:
-        raise EventPayloadError(f"unknown event kind {kind!r}")
+        raise UnknownEventKind(f"unknown event kind {kind!r}")
     try:
         return model.model_validate(raw)
     except ValidationError as exc:

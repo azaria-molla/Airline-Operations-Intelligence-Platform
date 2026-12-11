@@ -75,7 +75,6 @@ flight_states = Table(
     metadata,
     Column("run_id", String(64), nullable=False),
     Column("flight_id", String(40), nullable=False),
-    Column("estimated_departure", DateTime(timezone=True), nullable=True),
     Column("estimated_arrival", DateTime(timezone=True), nullable=True),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     PrimaryKeyConstraint("run_id", "flight_id", name="pk_flight_states"),

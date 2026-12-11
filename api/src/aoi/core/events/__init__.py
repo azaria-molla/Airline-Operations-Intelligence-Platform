@@ -9,7 +9,14 @@ from __future__ import annotations
 
 from aoi.core.events.estimated_arrival_revised import (
     EstimatedArrivalRevisedPayload,
+    EventPayloadError,
+    UnknownEventKind,
     parse_payload,
 )
 
-__all__ = ["EstimatedArrivalRevisedPayload", "parse_payload"]
+__all__ = [
+    "EstimatedArrivalRevisedPayload",
+    "EventPayloadError",
+    "UnknownEventKind",
+    "parse_payload",
+]

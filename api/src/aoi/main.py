@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from aoi import __version__
 from aoi.config import settings
+from aoi.core.events import UnknownEventKind
 from aoi.core.runs import (
     UnknownRunError,
     create_run_from_scenario,
@@ -148,6 +149,11 @@ def run_step(run_id: str) -> StepResponse:
         result = step_run(get_engine(), run_id)
     except UnknownRunError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except UnknownEventKind as exc:
+        # Scenario load validates known-kind payloads, so this surfaces
+        # only when an event of a kind the engine does not yet apply is
+        # queued (future kinds carried for forward compatibility).
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     log.info("step_applied", run_id=run_id, event_consumed=result.event_consumed)
     return StepResponse(
         event_consumed=result.event_consumed,
