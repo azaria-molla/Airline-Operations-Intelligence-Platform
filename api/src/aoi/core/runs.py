@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
-from sqlalchemy import Integer, func, insert, select, update
+from pydantic_core import to_jsonable_python
+from sqlalchemy import BigInteger, func, insert, select, update
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
@@ -144,9 +145,11 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
             raise UnknownRunError(f"unknown run_id {run_id}")
 
         # Tie-break on numeric event sequence, not text, so evt-1000 sorts
-        # after evt-999 at the same received_at. The scenario regex
-        # guarantees an "...:evt-<digits>" suffix for authored events.
-        event_seq = sql_cast(func.split_part(events_t.c.event_id, "evt-", 2), Integer)
+        # after evt-999 at the same received_at. Split on ":evt-" (the
+        # scenario-name separator is excluded from scenario names, so the
+        # suffix is unambiguous) and cast to BigInteger so sequences past
+        # the 32-bit range still fit.
+        event_seq = sql_cast(func.split_part(events_t.c.event_id, ":evt-", 2), BigInteger)
         event_row = conn.execute(
             select(events_t)
             .where(events_t.c.run_id == run_id, events_t.c.applied_at.is_(None))
@@ -297,7 +300,10 @@ def _payload_for_persist(kind: str, raw: dict[str, object]) -> dict[str, object]
     try:
         validated = parse_payload(kind, raw)
     except UnknownEventKind:
-        return raw
+        # Future event kinds have no engine schema yet, but YAML can still
+        # parse values like ``2026-12-15T09:10:00Z`` into Python datetime
+        # objects that JSONB cannot serialize. Coerce to JSON-safe types.
+        return cast(dict[str, object], to_jsonable_python(raw))
     return validated.model_dump(mode="json")
 
 

@@ -195,3 +195,127 @@ def test_step_breaks_ties_by_numeric_event_sequence(engine: Engine) -> None:
     second = step_run(engine, run_id)
     assert first.event_consumed == "00c-tiebreak:evt-999"
     assert second.event_consumed == "00c-tiebreak:evt-1000"
+
+
+def test_step_handles_scenario_name_containing_evt_and_large_sequence(
+    engine: Engine,
+) -> None:
+    # Two regressions guarded here: splitting the suffix must be anchored
+    # on ":evt-" (not "evt-"), so a scenario name like "00b-evt-demo" does
+    # not confuse the tie-break; and the numeric cast must be BigInteger
+    # so sequences beyond the 32-bit range still step.
+    from sqlalchemy import insert as sa_insert
+
+    from aoi.core.runs import step_run
+    from aoi.core.tables import events as events_t
+    from aoi.core.tables import flights as flights_t
+    from aoi.core.tables import runs as runs_t
+
+    run_id = "run_evtname_00000000000000000000000000000"
+    tie_at = datetime(2026, 12, 15, 7, 52, tzinfo=UTC)
+    with engine.begin() as conn:
+        conn.execute(
+            sa_insert(runs_t).values(
+                run_id=run_id,
+                scenario_name="00b-evt-demo",
+                clock_start_utc=datetime(2026, 12, 15, 5, 0, tzinfo=UTC),
+                created_at=datetime(2026, 12, 15, 5, 0, tzinfo=UTC),
+            ),
+        )
+        conn.execute(
+            sa_insert(flights_t).values(
+                run_id=run_id,
+                flight_id="ET302:2026-12-15",
+                iata_flight_number="ET302",
+                origin="ADD",
+                destination="NBO",
+                scheduled_departure=datetime(2026, 12, 15, 6, 30, tzinfo=UTC),
+                scheduled_arrival=datetime(2026, 12, 15, 8, 35, tzinfo=UTC),
+                tail="ET-AUP",
+                aircraft_type="B788",
+            ),
+        )
+        conn.execute(
+            sa_insert(events_t),
+            [
+                {
+                    "run_id": run_id,
+                    "event_id": "00b-evt-demo:evt-2147483648",
+                    "kind": "EstimatedArrivalRevised",
+                    "event_time": tie_at,
+                    "received_at": tie_at,
+                    "source": "test",
+                    "flight_id": "ET302:2026-12-15",
+                    "payload": {"estimated_arrival": "2026-12-15T10:00:00+00:00"},
+                },
+                {
+                    "run_id": run_id,
+                    "event_id": "00b-evt-demo:evt-001",
+                    "kind": "EstimatedArrivalRevised",
+                    "event_time": tie_at,
+                    "received_at": tie_at,
+                    "source": "test",
+                    "flight_id": "ET302:2026-12-15",
+                    "payload": {"estimated_arrival": "2026-12-15T09:10:00+00:00"},
+                },
+            ],
+        )
+
+    first = step_run(engine, run_id)
+    second = step_run(engine, run_id)
+    assert first.event_consumed == "00b-evt-demo:evt-001"
+    assert second.event_consumed == "00b-evt-demo:evt-2147483648"
+
+
+def test_load_normalizes_datetime_payload_for_unknown_event_kind(
+    engine: Engine,
+) -> None:
+    # Future event kinds pass scenario validation but have no engine
+    # schema yet. YAML may parse a value like "2026-12-15T09:10:00Z" into
+    # a Python datetime; the load path must JSON-normalize it before the
+    # JSONB insert, otherwise persistence raises TypeError.
+    from aoi.core.runs import create_run_from_scenario
+    from aoi.core.scenario import Scenario
+    from aoi.core.tables import events as events_t
+
+    scenario = Scenario.model_validate(
+        {
+            "name": "00d-future-kind",
+            "clock": {"start_utc": "2026-12-15T05:00:00Z"},
+            "mtt_defaults": {"minutes": 40},
+            "mtt_overrides": [],
+            "flights": [
+                {
+                    "flight_id": "ET302:2026-12-15",
+                    "iata_flight_number": "ET302",
+                    "origin": "ADD",
+                    "destination": "NBO",
+                    "scheduled_departure": "2026-12-15T06:30:00Z",
+                    "scheduled_arrival": "2026-12-15T08:35:00Z",
+                    "tail": "ET-AUP",
+                    "aircraft_type": "B788",
+                }
+            ],
+            "events": [
+                {
+                    "event_id": "00d-future-kind:evt-001",
+                    "kind": "AircraftUnavailable",
+                    "event_time": "2026-12-15T07:50:00Z",
+                    "received_at": "2026-12-15T07:52:00Z",
+                    "source": "ops-sim",
+                    "flight_id": "ET302:2026-12-15",
+                    "payload": {"ready_at": datetime(2026, 12, 15, 9, 10, tzinfo=UTC)},
+                }
+            ],
+            "bags": [],
+            "expected_alerts": [],
+        }
+    )
+    result = create_run_from_scenario(engine, scenario)
+    assert result.loaded_events == 1
+
+    with engine.connect() as conn:
+        row = conn.execute(
+            select(events_t).where(events_t.c.run_id == result.run_id),
+        ).one()
+    assert row.payload == {"ready_at": "2026-12-15T09:10:00Z"}
