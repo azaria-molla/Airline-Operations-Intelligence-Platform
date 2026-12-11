@@ -46,6 +46,17 @@ def test_parse_payload_unknown_kind() -> None:
         parse_payload("MadeUpKind", {})
 
 
+def test_parse_payload_rejects_overflow_on_utc_conversion() -> None:
+    # Share the scenario-side overflow guard: a far-boundary offset-aware
+    # value such as 0001-01-01T00:00:00+01:00 must surface as a legible
+    # 400, not a 500 from astimezone(UTC) raising OverflowError.
+    with pytest.raises(EventPayloadError, match="out of range"):
+        parse_payload(
+            "EstimatedArrivalRevised",
+            {"estimated_arrival": "0001-01-01T00:00:00+01:00"},
+        )
+
+
 def _minimal_scenario_doc() -> dict[str, Any]:
     return {
         "name": "00b-one-event",

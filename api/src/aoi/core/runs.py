@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import Integer, func, insert, select, update
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
 
@@ -103,7 +104,7 @@ def create_run_from_scenario(engine: Engine, scenario: Scenario) -> LoadResult:
                         "received_at": e.received_at,
                         "source": e.source,
                         "flight_id": e.flight_id,
-                        "payload": e.payload,
+                        "payload": _payload_for_persist(e.kind, e.payload),
                     }
                     for e in scenario.events
                 ],
@@ -142,16 +143,24 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
         if run_row is None:
             raise UnknownRunError(f"unknown run_id {run_id}")
 
+        # Tie-break on numeric event sequence, not text, so evt-1000 sorts
+        # after evt-999 at the same received_at. The scenario regex
+        # guarantees an "...:evt-<digits>" suffix for authored events.
+        event_seq = sql_cast(func.split_part(events_t.c.event_id, "evt-", 2), Integer)
         event_row = conn.execute(
             select(events_t)
             .where(events_t.c.run_id == run_id, events_t.c.applied_at.is_(None))
-            .order_by(events_t.c.received_at.asc(), events_t.c.event_id.asc())
+            .order_by(events_t.c.received_at.asc(), event_seq.asc())
             .limit(1),
         ).one_or_none()
         if event_row is None:
             return StepResult(event_consumed=None, new_alerts=[], updated_alerts=[])
 
-        now = datetime.now(UTC)
+        # Engine clock advances to the applied event's received_at so the
+        # resulting flight_state and snapshot reflect the event's own
+        # time, not the wall clock of this process.
+        now_utc = event_row.received_at
+        applied_at = datetime.now(UTC)
         _apply_event(
             conn,
             run_id=run_id,
@@ -159,7 +168,7 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
             kind=event_row.kind,
             flight_id=event_row.flight_id,
             payload=event_row.payload,
-            now=now,
+            now=now_utc,
         )
 
         conn.execute(
@@ -168,7 +177,7 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
                 events_t.c.run_id == run_id,
                 events_t.c.event_id == event_row.event_id,
             )
-            .values(applied_at=now),
+            .values(applied_at=applied_at),
         )
 
         flights_view = _load_flights_view(conn, run_id)
@@ -176,8 +185,8 @@ def step_run(engine: Engine, run_id: str) -> StepResult:
             insert(state_snapshots_t).values(
                 run_id=run_id,
                 after_event_id=event_row.event_id,
-                state=_snapshot_from_flights(flights_view),
-                created_at=now,
+                state=_snapshot_from_flights(flights_view, now_utc=now_utc),
+                created_at=applied_at,
             ),
         )
 
@@ -277,9 +286,25 @@ def _load_flights_view(conn: Connection, run_id: str) -> list[FlightRow]:
     ]
 
 
-def _snapshot_from_flights(flights: list[FlightRow]) -> dict[str, object]:
+def _payload_for_persist(kind: str, raw: dict[str, object]) -> dict[str, object]:
+    """Normalize to the validated, JSON-safe payload before writing.
+
+    Round-tripping through the kind's Pydantic model enforces the Core's
+    UTC contract on persisted JSON (e.g. an offset-aware ISO string is
+    stored with a zero offset, a datetime instance becomes an ISO string)
+    so later readers never see a shape the schema would reject.
+    """
+    try:
+        validated = parse_payload(kind, raw)
+    except UnknownEventKind:
+        return raw
+    return validated.model_dump(mode="json")
+
+
+def _snapshot_from_flights(flights: list[FlightRow], *, now_utc: datetime) -> dict[str, object]:
     """Serialize a flights-view list as the JSON state snapshot."""
     return {
+        "now_utc": now_utc.isoformat(),
         "flights": [
             {
                 "flight_id": f.flight_id,

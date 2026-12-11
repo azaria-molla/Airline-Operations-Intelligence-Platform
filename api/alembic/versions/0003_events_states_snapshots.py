@@ -25,7 +25,7 @@ def upgrade() -> None:
     op.create_table(
         "events",
         sa.Column("run_id", sa.String(length=64), nullable=False),
-        sa.Column("event_id", sa.String(length=80), nullable=False),
+        sa.Column("event_id", sa.String(length=100), nullable=False),
         sa.Column("kind", sa.String(length=40), nullable=False),
         sa.Column("event_time", sa.DateTime(timezone=True), nullable=False),
         sa.Column("received_at", sa.DateTime(timezone=True), nullable=False),
@@ -73,7 +73,7 @@ def upgrade() -> None:
     op.create_table(
         "state_snapshots",
         sa.Column("run_id", sa.String(length=64), nullable=False),
-        sa.Column("after_event_id", sa.String(length=80), nullable=False),
+        sa.Column("after_event_id", sa.String(length=100), nullable=False),
         sa.Column(
             "state",
             postgresql.JSONB(astext_type=sa.Text()),

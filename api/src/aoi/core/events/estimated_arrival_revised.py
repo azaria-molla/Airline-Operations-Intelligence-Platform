@@ -8,9 +8,11 @@ later tickets.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+
+from aoi.core._time import to_utc
 
 
 class EventPayloadError(ValueError):
@@ -36,9 +38,7 @@ class EstimatedArrivalRevisedPayload(BaseModel):
     @field_validator("estimated_arrival")
     @classmethod
     def _normalize(cls, v: datetime) -> datetime:
-        if v.tzinfo is None:
-            raise ValueError("estimated_arrival must include a UTC offset")
-        return v.astimezone(UTC)
+        return to_utc(v)
 
 
 # Registry so ``parse_payload`` can dispatch on ``kind`` without a long

@@ -73,9 +73,13 @@ def test_step_applies_estimated_arrival_and_writes_snapshot(
         ).one()
 
     assert state_row.estimated_arrival == datetime(2026, 12, 15, 9, 10, tzinfo=UTC)
+    # Engine clock advances to the event's received_at, not wall clock.
+    assert state_row.updated_at == datetime(2026, 12, 15, 7, 52, tzinfo=UTC)
     assert event_row.applied_at is not None
     assert snap_row.after_event_id == "00b-one-event:evt-001"
     snap = snap_row.state
+    # Snapshot records the engine clock (== event received_at).
+    assert datetime.fromisoformat(snap["now_utc"]) == datetime(2026, 12, 15, 7, 52, tzinfo=UTC)
     et302 = next(f for f in snap["flights"] if f["flight_id"] == "ET302:2026-12-15")
     assert et302["estimated_arrival"] == "2026-12-15T09:10:00+00:00"
     et308 = next(f for f in snap["flights"] if f["flight_id"] == "ET308:2026-12-15")
@@ -110,3 +114,84 @@ def test_step_unknown_run_returns_404(engine: Engine, scenarios_dir: Path) -> No
     client = TestClient(app)
     res = client.post("/runs/deadbeef/step")
     assert res.status_code == 404
+
+
+def test_step_breaks_ties_by_numeric_event_sequence(engine: Engine) -> None:
+    # Two events at the same received_at: evt-999 and evt-1000. Lexical
+    # ordering places evt-1000 first; the numeric tie-break must apply
+    # evt-999 first and evt-1000 second.
+    from sqlalchemy import insert as sa_insert
+
+    from aoi.core.runs import step_run
+    from aoi.core.tables import events as events_t
+    from aoi.core.tables import flights as flights_t
+    from aoi.core.tables import runs as runs_t
+
+    run_id = "run_tiebreak_0000000000000000000000000000"
+    tie_at = datetime(2026, 12, 15, 7, 52, tzinfo=UTC)
+    with engine.begin() as conn:
+        conn.execute(
+            sa_insert(runs_t).values(
+                run_id=run_id,
+                scenario_name="00c-tiebreak",
+                clock_start_utc=datetime(2026, 12, 15, 5, 0, tzinfo=UTC),
+                created_at=datetime(2026, 12, 15, 5, 0, tzinfo=UTC),
+            ),
+        )
+        conn.execute(
+            sa_insert(flights_t),
+            [
+                {
+                    "run_id": run_id,
+                    "flight_id": "ET302:2026-12-15",
+                    "iata_flight_number": "ET302",
+                    "origin": "ADD",
+                    "destination": "NBO",
+                    "scheduled_departure": datetime(2026, 12, 15, 6, 30, tzinfo=UTC),
+                    "scheduled_arrival": datetime(2026, 12, 15, 8, 35, tzinfo=UTC),
+                    "tail": "ET-AUP",
+                    "aircraft_type": "B788",
+                },
+                {
+                    "run_id": run_id,
+                    "flight_id": "ET308:2026-12-15",
+                    "iata_flight_number": "ET308",
+                    "origin": "NBO",
+                    "destination": "ADD",
+                    "scheduled_departure": datetime(2026, 12, 15, 9, 40, tzinfo=UTC),
+                    "scheduled_arrival": datetime(2026, 12, 15, 11, 40, tzinfo=UTC),
+                    "tail": "ET-AUP",
+                    "aircraft_type": "B788",
+                },
+            ],
+        )
+        conn.execute(
+            sa_insert(events_t),
+            [
+                {
+                    "run_id": run_id,
+                    "event_id": "00c-tiebreak:evt-1000",
+                    "kind": "EstimatedArrivalRevised",
+                    "event_time": tie_at,
+                    "received_at": tie_at,
+                    "source": "test",
+                    "flight_id": "ET308:2026-12-15",
+                    "payload": {"estimated_arrival": "2026-12-15T12:00:00+00:00"},
+                },
+                {
+                    "run_id": run_id,
+                    "event_id": "00c-tiebreak:evt-999",
+                    "kind": "EstimatedArrivalRevised",
+                    "event_time": tie_at,
+                    "received_at": tie_at,
+                    "source": "test",
+                    "flight_id": "ET302:2026-12-15",
+                    "payload": {"estimated_arrival": "2026-12-15T09:10:00+00:00"},
+                },
+            ],
+        )
+
+    first = step_run(engine, run_id)
+    second = step_run(engine, run_id)
+    assert first.event_consumed == "00c-tiebreak:evt-999"
+    assert second.event_consumed == "00c-tiebreak:evt-1000"
